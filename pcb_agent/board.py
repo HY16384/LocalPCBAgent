@@ -1,0 +1,214 @@
+"""Independent .kicad_pcb reader and copper remover. It deliberately shares no code with the router it checks."""
+import collections
+import math
+import re
+from pathlib import Path
+
+TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()]+')
+
+
+def sexpr(text):
+    stack = [[]]
+    for m in TOKEN.finditer(text):
+        t = m.group()
+        if t == "(":
+            stack.append([])
+        elif t == ")":
+            done = stack.pop()
+            stack[-1].append(done)
+        else:
+            stack[-1].append(re.sub(r"\\(.)", r"\1", t[1:-1]) if t[0] == '"' else t)
+    if len(stack) != 1:
+        raise ValueError("unbalanced s-expression")
+    return stack[0][0]
+
+
+def kids(node, name):
+    return [c for c in node if isinstance(c, list) and c and c[0] == name]
+
+
+def val(node, name, default=None):
+    k = kids(node, name)
+    return k[0][1:] if k else default
+
+
+def reference(footprint):
+    """KiCad 8+ stores the reference as a property; older files use fp_text."""
+    return next((p[2] for p in kids(footprint, "property") if p[1] == "Reference"),
+                next((t[2] for t in kids(footprint, "fp_text") if t[1] == "reference"), None))
+
+
+def _xy(node, name):
+    return tuple(round(float(v), 4) for v in val(node, name)[:2])
+
+
+class Pad(collections.namedtuple("Pad", "ref name net x y w h angle layers")):
+    def covers(self, pt, layer=None):
+        if layer and not any(l in (layer, "*.Cu") for l in self.layers):
+            return False
+        dx, dy, a = pt[0] - self.x, pt[1] - self.y, math.radians(self.angle)
+        return (abs(dx * math.cos(a) - dy * math.sin(a)) <= self.w / 2 + .01
+                and abs(dx * math.sin(a) + dy * math.cos(a)) <= self.h / 2 + .01)
+
+
+# points: the two ends of a track, or the one centre of a via. span: character range in the file.
+Copper = collections.namedtuple("Copper", "span net kind points mid layer size locked")
+
+
+class Board:
+    def __init__(self, path):
+        self.text = Path(path).read_text()
+        self.copper, self.poses = [], {}
+        self.zone_nets, self.pads = set(), collections.defaultdict(list)
+        t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
+        self.thickness = float(t[1]) if t else 1.6
+        names, nodes = {}, []
+        for span in top_blocks(self.text):
+            head = self.text[span[0] + 1:span[1]].split(None, 1)[0].rstrip(")")
+            if head in ("net", "segment", "arc", "via", "zone", "footprint"):
+                nodes.append((span, sexpr(self.text[slice(*span)])))
+        for _, n in nodes:
+            if n[0] == "net":
+                names[n[1]] = n[2]
+
+        def net(n):   # KiCad 10 stores net names; older files store net numbers.
+            v = val(n, "net")
+            return names.get(v[-1], v[-1]) if v else ""
+
+        for span, n in nodes:
+            if n[0] in ("segment", "arc"):
+                self.copper.append(Copper(span, net(n), n[0], (_xy(n, "start"), _xy(n, "end")),
+                                          _xy(n, "mid") if n[0] == "arc" else None, val(n, "layer")[0],
+                                          float(val(n, "width")[0]), val(n, "locked") == ["yes"]))
+            elif n[0] == "via":
+                self.copper.append(Copper(span, net(n), "via", (_xy(n, "at"),), None, None,
+                                          float(val(n, "size")[0]), val(n, "locked") == ["yes"]))
+            elif n[0] == "zone":
+                teardrop = any(kids(a, "teardrop") for a in kids(n, "attr"))
+                name = (val(n, "net_name") or [net(n)])[0]
+                if name and not teardrop and not kids(n, "keepout"):
+                    self.zone_nets.add(name)
+            elif n[0] == "footprint":
+                self._footprint(n, net)
+
+    def _footprint(self, f, net):
+        ref = reference(f)
+        x, y, rot = ([float(v) for v in val(f, "at")] + [0.0])[:3]
+        self.poses[ref] = (x, y, rot, val(f, "layer")[0])
+        c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+        for p in kids(f, "pad"):
+            if net(p):
+                px, py, pr = ([float(v) for v in val(p, "at")] + [0.0])[:3]
+                self.pads[net(p)].append(Pad(ref, p[1], net(p), round(x + px * c + py * s, 4), round(y - px * s + py * c, 4),
+                                             *map(float, val(p, "size")), pr, val(p, "layers")))
+
+    def nets_of(self, ref):
+        return {n for n, ps in self.pads.items() if any(p.ref == ref for p in ps)}
+
+    def length(self, net):
+        return sum(track_length(c) for c in self.copper if c.net == net and c.kind != "via")
+
+    def vias(self, net):
+        return sum(c.net == net and c.kind == "via" for c in self.copper)
+
+    def widths(self, net):
+        """(average, main and narrow width), or None for an unrouted net. At least 10% of the length is no wider than `narrow`."""
+        by = collections.Counter()
+        for c in self.copper:
+            if c.net == net and c.kind != "via":
+                by[c.size] += track_length(c)
+        total = sum(by.values())
+        if not total:
+            return None
+        run = 0
+        for narrow in sorted(by):
+            run += by[narrow]
+            if run >= total / 10:
+                break
+        return sum(w * l for w, l in by.items()) / total, by.most_common(1)[0][0], narrow
+
+    def counts(self):
+        """Copper as a multiset, ignoring file order and track direction."""
+        return collections.Counter((c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size) for c in self.copper)
+
+    def without(self, doomed):
+        text = self.text
+        for start, end in sorted((c.span for c in doomed), reverse=True):
+            text = text[:start] + text[end:]
+        return text
+
+    def local_zone_copper(self, ref):
+        """Zone-net tracks and vias that serve only this part's pads."""
+        gone = {}
+        for net in self.nets_of(ref) & self.zone_nets:
+            mine = [p for p in self.pads[net] if p.ref == ref]
+            others = [p for p in self.pads[net] if p.ref != ref]
+            live = [c for c in self.copper if c.net == net and not c.locked]
+            front = [c for c in live if any(p.covers(q, c.layer) for p in mine for q in c.points)]
+            while front:
+                c = front.pop()
+                if c.span in gone or any(p.covers(q, c.layer) for p in others for q in c.points):
+                    continue
+                gone[c.span] = c
+                for q in c.points:
+                    near = [o for o in live if o.span not in gone and any(math.dist(q, r) < .01 for r in o.points)
+                            and (o.layer is None or c.layer is None or o.layer == c.layer)]
+                    if sum(o.kind != "via" for o in near) <= 1:   # two or more tracks is a junction: shared copper
+                        front += near
+        return list(gone.values())
+
+
+def top_blocks(text):
+    depth = 0
+    for m in TOKEN.finditer(text):
+        if m.group() == "(":
+            depth += 1
+            if depth == 2:
+                start = m.start()
+        elif m.group() == ")":
+            if depth == 2:
+                yield start, m.end()
+            depth -= 1
+
+
+def track_length(c):
+    a, b = c.points
+    return math.dist(a, c.mid) + math.dist(c.mid, b) if c.mid else math.dist(a, b)
+
+
+def pair_partner(net, nets):
+    """The likely other half of a differential pair, by name: KiCad's P/N and +/- endings, plus the common DP/DM."""
+    swap = {"P": "NM", "N": "P", "M": "P", "+": "-", "-": "+"}
+    return next((o for c in swap.get(net[-1:], "") if (o := net[:-1] + c) in nets), None)
+
+
+def point_to_track(pt, c):
+    (ax, ay), (bx, by) = c.points
+    d2 = (bx - ax) ** 2 + (by - ay) ** 2
+    t = max(0, min(1, ((pt[0] - ax) * (bx - ax) + (pt[1] - ay) * (by - ay)) / d2)) if d2 else 0
+    return math.dist(pt, (ax + t * (bx - ax), ay + t * (by - ay)))
+
+
+def changed_nets(a, b):
+    ca, cb = a.counts(), b.counts()
+    return {k[0] for k in (ca - cb) + (cb - ca)}
+
+
+def moved(a, b):
+    return {r for r in a.poses | b.poses if a.poses.get(r) != b.poses.get(r)}
+
+
+def ideal_length(pads):
+    """Octilinear distance, or an octilinear minimum spanning tree for three or more pads."""
+    def dist(p, q):
+        dx, dy = abs(p.x - q.x), abs(p.y - q.y)
+        return max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
+    todo, total = list(pads[1:]), 0.0
+    best = {id(p): dist(pads[0], p) for p in todo}
+    while todo:
+        p = min(todo, key=lambda q: best[id(q)])
+        todo.remove(p)
+        total += best[id(p)]
+        for q in todo:
+            best[id(q)] = min(best[id(q)], dist(p, q))
+    return total

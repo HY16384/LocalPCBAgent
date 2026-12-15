@@ -29,7 +29,7 @@ The project builds on existing open-source placement and routing tools. Its own 
 
 ### The Hybrid Layout Spec
 
-1. **Hard constraints (JSON):** rules the harness enforces, such as proximity limits, differential pair rules, keepouts and net classes. Intent that can be measured belongs here too, such as a maximum placement loop area, a maximum net length or a minimum distance between a switching node and a sensor net.
+1. **Hard constraints (JSON):** rules the harness enforces, such as proximity limits, differential pair rules (width, gap and skew), keepouts, net classes and minimum track widths for power nets. Intent that can be measured belongs here too, such as a maximum placement loop area, a maximum net length or a minimum distance between a switching node and a sensor net.
 2. **Design intent (text):** one or two sentences per functional block explaining why a region matters. This guides the model but is never used for scoring.
 3. **Macro floorplan (optional):** named zones such as Power, MCU and USB/IO.
 4. **Edit scope (optional):** explicit lists of editable parts (`allowed_refs`), editable nets (`allowed_nets`) and an optional bounding box (`allowed_bbox`) so the Manager can restrict the agent to a specific functional block (e.g., a buck converter) without touching surrounding components or traces.

@@ -1,0 +1,9 @@
+[project]
+name = "pcb-agent"
+version = "0.1.0"
+requires-python = ">=3.12"
+# Everything here is needed by KiCadRoutingTools; the harness itself uses only the standard library.
+dependencies = ["numpy>=1.22", "scipy>=1.7", "shapely>=2.0", "Pillow>=10.1"]
+
+[tool.setuptools]
+packages = ["pcb_agent"]
