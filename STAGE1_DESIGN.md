@@ -212,7 +212,7 @@ score = (
 )
 ```
 
-- **Zone nets are excluded from the last tier.** GND stitching vias are good practice, but counting them would reward removing them. In Milestone 0, counting them made the autorouter look 30–40% better than the original layouts on three boards. Without them, the original layouts were better on all four boards compared.
+- **Zone nets are excluded from the last tier.** GND stitching vias are good practice, but counting them would reward removing them. In Milestone 0, counting them made the autorouter look 30–40% better than the original layouts on three boards. Without them, the original layouts were better on all five boards compared.
 - `via_cost_mm` is set per board and defaults to 7.5, which matches KRT's default via penalty.
 - DRC warnings are logged and not scored, since many come from silkscreen or library differences the agent can't fix.
 - Record the starting board's violations, so reports can separate existing problems from new ones.
@@ -293,7 +293,6 @@ If the agent doesn't beat the random policy on time, stop and fix the cause befo
 
 - Which local model fits in memory and makes reliable tool calls?
 - Do board images help a model of that size?
-- Which fifth board should be held out (see §6)?
 - Can KRT calls be made faster? A single-net reroute took about 8–65 s, depending on the board.
 
 ---
@@ -305,7 +304,7 @@ Scripts are in `scripts/m0_*.py`. Board copies and outputs are in `runs/m0/`, wh
 **Boards**
 
 - **Development:** `tof`, `battery-charger`, `interface` (2-layer), `vl53l9cx` (4-layer), `fpga` (6-layer).
-- **Held out:** `power`, `hat`, `hdmi-adapter`, `RP2350_80QFN_minimal`. A fifth is still needed. `acoustic-array` was saved by a newer KiCad and won't open in 10.0.2.
+- **Held out:** `power`, `hat`, `hdmi-adapter`, `RP2350_80QFN_minimal`, `acoustic-array` (4-layer). `acoustic-array` was saved by a newer KiCad, so we use a copy converted with `Pi-camera/tools/pcb_to_kicad10.py`, stored in `runs/heldout/acoustic-array/`. The script overwrites its input, so run it only on a copy. The converted board has 0 unrouted connections and 0 DRC errors in KiCad 10.0.2. Its schematic has not been converted.
 
 **Checks**
 
@@ -335,3 +334,9 @@ Each board had its tracks and vias removed and its placement and pours kept. Sco
 | `battery-charger` | (0, 0, 879.1) | (0, 0, 1220.4) | 94 s |
 | `interface` | (0, 0, 1094.9) | (2, 0, 1217.1) | 176 s |
 | `fpga` | (0, 0, 2125.9) | Not finished | Stopped at 25 min |
+| `acoustic-array` (held out) | (0, 0, 2654.6) | (1, 0, 2995.6) | 208 s |
+
+- Each board was autorouted once.
+- On `acoustic-array`, the one unrouted connection is U2 pad 8 (GND) to the top-layer GND pour.
+- Routing cost doesn't predict autorouting time: `acoustic-array` costs more than `fpga` but finished in 208 s. Time `power` and `hat` before deciding whether they can start from an autorouted board.
+- Three single-net reroutes on `acoustic-array` with the safeguards on took 13–21 s. Each changed only the requested net and added no unrouted connections or DRC errors, but none lowered the cost. This board was used only to check that the tools work, not for tuning.
