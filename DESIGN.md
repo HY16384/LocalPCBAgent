@@ -21,7 +21,7 @@ The project builds on existing open-source placement and routing tools. Its own 
 ## 2. System Architecture & Division of Labor
 
 | | Manager (frontier model or human) | Local Layout Agent (local model + harness) |
-|---|---|---|
+| --- | --- | --- |
 | **Domain** | Electrical engineering, physics, manufacturing | Placement and routing geometry |
 | **Inputs** | Datasheets, schematics, BOM, fab rules, thermal budgets | Hybrid Layout Spec, KiCad project, netlist |
 | **Responsibilities** | Component selection, schematic intent, impedance rules, resolving escalations | Refining placement and traces within the spec |
@@ -84,7 +84,7 @@ Boards are compared in strict priority order. A lower tier matters only when eve
 1. Unrouted connections
 2. DRC errors
 3. Hard-constraint violations
-4. Routing cost in mm: `total track length + via_cost_mm × via count`
+4. Signal routing cost in mm: `track length + via_cost_mm × via count`, excluding zone nets so that GND stitching vias aren't penalized
 
 A strict order replaces v1's weighted sum, which could accept a new DRC error in exchange for fewer vias. Detour ratio and congestion are used for triage and are not scored.
 
@@ -101,7 +101,7 @@ The Manager updates the spec and resumes the loop.
 ## 5. Roadmap
 
 | Stage | Focus | Deliverables |
-|---|---|---|
+| --- | --- | --- |
 | **1: Agent Harness** | Off-the-shelf local model and existing routing tools | Snapshots, transactions, score, constraints, agent loop, and a comparison against non-model baselines |
 | **2: Data Flywheel** | Collecting trajectories from real boards | Board states, crops, tool calls, score changes and escalation resolutions |
 | **3: Fine-Tuning** | Model specialization | Supervised or preference tuning on logged trajectories, then RL using the Board Score if the evaluation loop is fast enough |
