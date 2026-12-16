@@ -194,6 +194,7 @@ class Spec:
     no_width_rule: list = dataclasses.field(default_factory=list)   # nets the Manager confirms need no width rule
     diff_pair: list = dataclasses.field(default_factory=list)
     no_pair_rule: list = dataclasses.field(default_factory=list)    # nets whose names look like pairs but aren't
+    goal: str = ""                                                  # shown to the model, never scored
     declared: bool = False                                          # False when the run has no spec file
 
     @classmethod
@@ -203,8 +204,8 @@ class Spec:
             raise ValueError("the spec needs \"version\": 1")
         hard = d.pop("hard_constraints", {})
         spec = cls(Scope(**d.pop("scope", {})), [NetWidth(**r) for r in hard.pop("net_width", [])], hard.pop("no_width_rule", []),
-                   [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), True)
-        for k in ("design_intent", "macro_floorplan"):   # for the model; not used yet
+                   [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), d.pop("goal", ""), True)
+        for k in ("design_intent", "macro_floorplan"):   # not used yet
             d.pop(k, None)
         if d or hard:
             raise ValueError(f"the spec has sections that are not enforced yet: {sorted([*d, *hard])}")
@@ -227,6 +228,8 @@ class Spec:
                 raise ValueError(f"exempt_pads not on {r.nets}: {bad}")
         if bad := [n for n in self.no_width_rule if n not in b.pads or n in seen]:
             raise ValueError(f"no_width_rule names unknown nets or nets that have a rule: {bad}")
+        if self.no_width_rule and not classes.board_min:
+            raise ValueError("no_width_rule leaves those nets to the project's minimum track width, which is not set")
         for r in self.diff_pair:
             for n in r.nets:
                 if n not in b.pads or n in seen or n in b.zone_nets:

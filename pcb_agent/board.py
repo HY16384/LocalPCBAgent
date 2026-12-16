@@ -59,7 +59,8 @@ class Board:
     def __init__(self, path):
         self.text = Path(path).read_text()
         self.copper, self.poses = [], {}
-        self.zone_nets, self.pads = set(), collections.defaultdict(list)
+        self.yards = {}   # ref: its courtyard as a box, in the form of a pad
+        self.zone_nets, self.pads, self.loose = set(), collections.defaultdict(list), []   # loose: pads without a net
         t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
         self.thickness = float(t[1]) if t else 1.6
         names, nodes = {}, []
@@ -96,10 +97,21 @@ class Board:
         x, y, rot = ([float(v) for v in val(f, "at")] + [0.0])[:3]
         self.poses[ref] = (x, y, rot, val(f, "layer")[0])
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+        pts = [tuple(float(v) for v in q[1:3]) for k in f if isinstance(k, list) and str(k[0]).startswith("fp_") and (val(k, "layer") or [""])[0].endswith(".CrtYd")
+               for q in [*(e for e in k[1:] if isinstance(e, list) and e[0] in ("start", "mid", "end")), *(e for pts in kids(k, "pts") for e in kids(pts, "xy"))]]
+        for k in kids(f, "fp_circle"):
+            if (val(k, "layer") or [""])[0].endswith(".CrtYd"):
+                (cx, cy), end = (tuple(map(float, val(k, v)[:2])) for v in ("center", "end"))
+                r = math.dist((cx, cy), end)
+                pts += [(cx - r, cy - r), (cx + r, cy + r)]
+        if pts:
+            (x0, y0), (x1, y1) = map(min, zip(*pts)), map(max, zip(*pts))
+            px, py = (x0 + x1) / 2, (y0 + y1) / 2
+            self.yards[ref] = Pad(ref, "", "", x + px * c + py * s, y - px * s + py * c, x1 - x0, y1 - y0, rot, [val(f, "layer")[0]])
         for p in kids(f, "pad"):
-            if net(p):
+            if val(p, "at") and val(p, "size"):
                 px, py, pr = ([float(v) for v in val(p, "at")] + [0.0])[:3]
-                self.pads[net(p)].append(Pad(ref, p[1], net(p), round(x + px * c + py * s, 4), round(y - px * s + py * c, 4),
+                (self.pads[net(p)] if net(p) else self.loose).append(Pad(ref, p[1], net(p), round(x + px * c + py * s, 4), round(y - px * s + py * c, 4),
                                              *map(float, val(p, "size")), pr, val(p, "layers")))
 
     def nets_of(self, ref):
@@ -183,10 +195,50 @@ def pair_partner(net, nets):
 
 
 def point_to_track(pt, c):
-    (ax, ay), (bx, by) = c.points
+    (ax, ay), (bx, by) = c.points[0], c.points[-1]   # a via has one point
     d2 = (bx - ax) ** 2 + (by - ay) ** 2
     t = max(0, min(1, ((pt[0] - ax) * (bx - ax) + (pt[1] - ay) * (by - ay)) / d2)) if d2 else 0
     return math.dist(pt, (ax + t * (bx - ax), ay + t * (by - ay)))
+
+
+def pad_to_track(pad, c):
+    """Distance from a pad, taken as a rectangle, to the centre line of a track. 0 if they cross."""
+    a = math.radians(pad.angle)
+    turn = lambda q: ((q[0] - pad.x) * math.cos(a) - (q[1] - pad.y) * math.sin(a), (q[0] - pad.x) * math.sin(a) + (q[1] - pad.y) * math.cos(a))
+    p, q, w, h = turn(c.points[0]), turn(c.points[-1]), pad.w / 2, pad.h / 2
+    lo, hi = 0, 1   # the part of the track inside the rectangle (Liang-Barsky)
+    for s, e, m in ((p[0], q[0], w), (p[1], q[1], h)):
+        if e == s:
+            lo, hi = (lo, hi) if abs(s) <= m else (1, 0)
+        else:
+            t = sorted(((-m - s) / (e - s), (m - s) / (e - s)))
+            lo, hi = max(lo, t[0]), min(hi, t[1])
+    if lo <= hi:
+        return 0
+    flat = c._replace(points=(p, q))
+    return min([math.hypot(max(abs(x) - w, 0), max(abs(y) - h, 0)) for x, y in (p, q)] + [point_to_track((x, y), flat) for x in (-w, w) for y in (-h, h)])
+
+
+def outline(b):
+    """The board edge as point lists. ponytail: an arc is drawn through its middle point, and circles and curves are left out."""
+    for s in top_blocks(b.text):
+        if b.text.startswith("(gr_", s[0]) and "Edge.Cuts" in b.text[slice(*s)]:
+            n = sexpr(b.text[slice(*s)])
+            at = [tuple(map(float, val(n, v)[:2])) for v in ("start", "mid", "end") if kids(n, v)]
+            if n[0] == "gr_rect":
+                (a, c), (e, f) = at
+                at = [(a, c), (e, c), (e, f), (a, f), (a, c)]
+            if n[0] in ("gr_line", "gr_arc", "gr_rect"):
+                yield at
+
+
+def overlap(p, q):
+    """Do two pads, taken as rectangles, overlap?"""
+    def axes(r):
+        a = math.radians(r.angle)
+        return (math.cos(a), -math.sin(a)), (math.sin(a), math.cos(a))
+    spread = lambda r, u: sum(m / 2 * abs(u[0] * v[0] + u[1] * v[1]) for m, v in zip((r.w, r.h), axes(r)))
+    return all(abs((p.x - q.x) * u[0] + (p.y - q.y) * u[1]) < spread(p, u) + spread(q, u) - .001 for u in axes(p) + axes(q))
 
 
 def changed_nets(a, b):

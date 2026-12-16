@@ -8,7 +8,11 @@ from pathlib import Path
 
 KRT = Path(__file__).resolve().parent.parent / "third_party/KiCadRoutingTools"
 SAFE_ARGS = ["--no-fix-drc-settings", "--escalation", "board", "--keep-input-copper"]
-SAFE_ENV = {"KICAD_RIP_PREEXISTING": "0", "KICAD_FINALIZE_RIP": "0"}
+# The pour guard is off because it treats every existing pour as an obstacle: short connections then fail and calls take several
+# times longer. KiCad refills pours around new tracks, and the DRC at the end of a transaction catches a pour that was cut apart.
+# KRT's retry of a failed net gives itself the right to rip up the nets in its way, whatever KICAD_RIP_PREEXISTING says, so it has its own switch.
+# Without DIRECT_FIRST=0 it also moves nets on BGA pads ahead of the order we ask for.
+SAFE_ENV = {"KICAD_RIP_PREEXISTING": "0", "KICAD_RECONCILE_RIP_ESCALATION": "0", "KICAD_FINALIZE_RIP": "0", "KICAD_POUR_GUARD": "0", "KICAD_DIRECT_FIRST": "0"}
 
 
 def krt(script, *args, safe=True, timeout=300):

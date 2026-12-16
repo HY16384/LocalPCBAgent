@@ -46,7 +46,9 @@ KRT is MIT-licensed and supports KiCad 9 and 10. It is pinned to commit `3bd7b69
 - **Pass `--keep-input-copper`.** Otherwise, KRT tidies up zone-net tracks elsewhere on the board.
 - **Restore the original `.kicad_pro` and `.kicad_dru` after every call.** KRT can write its own notes into `.kicad_pro`.
 - **Never pass `--clearance-ceiling` or `--relax-drc-severities`.** Both change project rules.
-- **Set `KICAD_RIP_PREEXISTING=0` and `KICAD_FINALIZE_RIP=0`.** Otherwise, KRT may rip up small nets the agent didn't name.
+- **Set `KICAD_RIP_PREEXISTING=0`, `KICAD_FINALIZE_RIP=0` and `KICAD_RECONCILE_RIP_ESCALATION=0`.** Otherwise, KRT may rip up small nets the agent didn't name. The third covers KRT's retry of a failed net, which ignores the first.
+- **Set `KICAD_DIRECT_FIRST=0`.** Otherwise, KRT moves nets on BGA pads ahead of the order given to `reroute_nets`.
+- **Thin the leftovers inside pads.** After joining a narrow pin with a thin track, KRT can leave a 0.14 mm piece of the wide one in the pad, which shorts the pins beside it. `_thin_ends` narrows such pieces, then routes the net once more, because the wide piece may have been the only link to the next pin.
 - **Verify every call.** Reject the edit if the `.kicad_pro` or `.kicad_dru` rules changed, if a footprint outside `scope.allowed_refs` moved, or if copper changed on a net outside the request or outside `scope`. Ignore KRT's own `kicad_routing_tools` key when comparing rules. The only exception is zone-net copper serving the pads of a part that was legally moved.
 - **Don't trust exit code 0.** KRT returns 0 even when it keeps the old route because it couldn't find a new one. Compare the copper and tell the model when nothing changed.
 
@@ -64,7 +66,7 @@ KRT is MIT-licensed and supports KiCad 9 and 10. It is pinned to commit `3bd7b69
 2. **The width the net started with.** The edit is rejected if the net's average width, or the width of its narrowest tenth, drops by more than 10%.
 3. **The net class**, for nets that start with no traces. The edit is rejected if the average width is more than 10% below the class width.
 
-Zone nets without a rule get none of these checks.
+Nets in `no_width_rule` skip checks 2 and 3 and are held to the project's minimum track width, so the spec is refused if the project doesn't set one. Zone nets without a rule get none of these checks.
 
 **Differential pairs:** when `route_diff.py` can't couple a pair, it routes the two sides separately and still returns 0. DRC and the score both accept that. The harness therefore rejects any pair edit unless KRT reports every pair as coupled. KRT also widens a gap that is below the board's clearance and still reports the pair as coupled, so the harness measures the result itself when the pair has a `diff_pair` rule (§3.1).
 
@@ -113,7 +115,9 @@ LocalPCBAgent/
 │   ├── spec.py         # Hybrid Layout Spec: scope, net widths and differential pairs (other constraints in Milestone 3)
 │   ├── tools.py        # Edit tools, scope and verification of every edit
 │   ├── loop.py         # Transactions, escalation, JSONL log
-│   └── policies.py     # Scripted, random and model policies
+│   ├── policies.py     # Scripted, mover and random baselines
+│   ├── model.py        # Local model policy over an OpenAI-compatible endpoint
+│   └── render.py       # Focused picture of one net and what is in its way
 ├── tests/
 └── fixtures/           # Small KiCad projects with specs
 ```
@@ -204,17 +208,26 @@ If the spec and the KiCad project disagree on a net class, stop and report it. N
 
 **Inspection**
 
-- `render_crop(bbox, layers, highlight_nets)`
+The model always gets exact numbers: open nets, DRC errors, rule violations, and for each bad net its length, vias, excess and what lies on the straight line between its pads. Movable parts are listed with their rotation and the pad each pin should reach. With images on, which is the default, it also gets:
+
+- **A focused picture** at the start of every transaction: one problem net in cyan with its direct line dashed, up to three nets in its way in other colours, movable parts in numbered yellow boxes, and everything else dim. Tags are large, and a printed legend maps them to names, because Gemma spends only about 260 tokens on a picture of any size above 896 px.
+- `render_crop(target, blockers, bbox, layers)`: the same kind of picture for any net or area, at most twice between edits
+
+Planned, not built:
+
 - `render_schematic(sheet, bbox)`: uses `kicad-cli sch export svg`, then rasterizes the crop
-- `query_net_graph(net, radius_mm)`
 - `measure_clearance(net_a, net_b)`
 
 **Edits**
 
-- `rip_up_nets(nets)`
-- `reroute_net(net, layer_costs, via_cost, waypoints)`
-- `move_component(ref, dx, dy, with_cluster=true)`
-- `rotate_component(ref, angle, with_cluster=true)`
+- `place_near(ref, pad, angle, route=true)`: the nearest free spot to a pad, turned to suit unless an angle is given
+- `place_at(ref, x, y, angle, route=true)`: an exact position, as read from the picture's grid
+- `reroute_nets(nets, via_cost, layer_costs)`: rips up several nets and routes them again in the order given, as one edit. This is the way past a blocker.
+- `reroute_net(net, layer_costs, via_cost, waypoints)`, `rip_up_nets(nets)`, `move_component(ref, dx, dy)`, `rotate_component(ref, angle)`: used by the baselines. A model is offered only the first three, because it mixed up `reroute_net` and `reroute_nets`.
+
+Our own code looks for a free spot first, using part outlines, pads and tracks. KRT then settles the part there, and KiCad's DRC judges it once. The DRC at the end of the transaction stays the authority.
+
+With `route=false`, only the part's zone pads are reconnected, so several parts can be placed before any signal net is routed. `with_cluster` arrives with cluster moves in Milestone 3.
 
 **Control**
 
@@ -232,11 +245,21 @@ Edit rules:
 - If a zone-net pad can't be reconnected, return its part, pad and net to the model. It also counts as an unrouted connection in the score.
 - With `with_cluster=false`, a bound child can move alone as long as it stays within `max_dist_mm`.
 - Illegal edits are rejected at once with a structured reason and leave the board unchanged.
+- KRT's pour guard is off (`KICAD_POUR_GUARD=0`). It treated existing pours as obstacles and blocked short, legal routes. The final DRC still catches a pour cut in two, but nothing detects a track that only narrows one.
 - `rip_up_nets` refuses zone nets. `reroute_net` on a zone net only reconnects its unconnected pads and never rips up existing copper.
 
 **Deferred:** `swap_pins`, because it must update the schematic too, and `rip_up_region`, because ripping up named nets covers the need.
 
 ### 3.3 Transaction Loop
+
+The agent improves a block that is already placed and routed. First placement is the orchestrator's job and is tested separately.
+
+A model's conversation continues from one transaction to the next and starts again at 10,000 tokens. The server can only reuse text it has already read, so changing the tool list or the start of the prompt costs about 28 s.
+
+The Board Score decides what is kept. It counts only open connections, errors, rule violations, length and vias, so fixing other visible ugliness earns nothing.
+
+**Steps of a transaction**
+
 
 1. Start from the current board and show the model a short text summary: score, top suspect areas (filtered to `scope` when set), KiCad's current open connections and errors, relevant intent and recent rejections. Listing the problems matters because a reroute can complete its own net and still cut a GND pour in two.
 2. Let the model inspect and edit, up to `max_edits`. Reaching the limit submits automatically.
@@ -244,7 +267,7 @@ Edit rules:
 4. Evaluate with `kicad-cli`, then compute the score.
 5. **Better than best:** save it as the new best and reset the stall counter.
 6. **Not better:** keep it as the current board and add one to the non-improving count. After `max_non_improving` in a row, revert to the best board.
-7. Drop old images from the model's context.
+7. Old pictures stay in the model's conversation until it starts again, because removing them would force the server to read everything again.
 
 Transactions that break a hard constraint the starting board met are always reverted.
 
@@ -321,14 +344,17 @@ Log these times separately: `model_ms`, `krt_ms`, `render_ms`, `drc_ms` and `tot
 
 ### Exit Criteria
 
-Run the agent and both baselines on the held-out boards, with at least three runs each. Everyone starts from the same autorouted board and gets the same wall-clock budget:
+Stage 1 agents do local jobs, so they are tested on local tasks: a block with a bounding box, the parts and nets that may change, and a one-sentence goal. Run every policy on tasks built from the held-out boards, at least three times each, with the same wall-clock budget:
 
-- **Baseline A:** the autorouter, keeping its best result within the time budget
-- **Baseline B:** the random policy, using the same tools
+- **Scripted:** reroutes the worst nets, with defaults, then with few vias, then together with the nets in their way
+- **Mover:** puts each part next to a pad it connects to, then routes like Scripted
+- **Random:** random edits with the same tools
+
+Every policy starts from the same finished but mediocre board and can use the same tools. Policies are compared with each other on Board Score, at equal time, which decides, and at equal edits, which shows the quality of the choices. The original designer's routing cost is reported for reference only, because that placement isn't necessarily good. No run stops early for reaching it.
 
 Stage 1 succeeds when:
 
-1. The agent's median score beats **both** baselines on most held-out boards.
+1. The agent's median score beats **every** baseline on most held-out tasks, with placement and routing tasks reported separately.
 2. No final board is worse than its starting board.
 3. No run changes project rules, locked parts, or nets outside the request and `scope`.
 4. The conflicting-constraint fixture escalates correctly.
@@ -342,7 +368,7 @@ Stage 1 succeeds when:
 | Loses per transaction, wins on time | The model is getting more attempts, not making better choices |
 | Loses on both | Poor choices, so fix the prompts, tools or model |
 
-If the agent doesn't beat the random policy on time, stop and fix the cause before starting Stage 2.
+If the agent doesn't beat the baselines on time, stop and fix the cause before starting Stage 2.
 
 ---
 
@@ -475,4 +501,181 @@ Both pairs on KRT's LVDS sample board started with no traces:
 
 - The two `vl53l9cx` pairs, as drawn, are 0.24 mm wide with a 0.21 mm gap, 3.1 mm uncoupled and 0.75 mm skew. The project's net class says 0.2 mm and 0.25 mm, so the Manager should confirm which is intended.
 
-**Recommendation for the exit criteria:** add the scripted policy as a third baseline. It is cheap and did better than random on three of five boards. A model that beats random but not a simple script isn't adding much.
+---
+
+## 8. Milestone 2 Results So Far (2026-12-17)
+
+**Models:** `mimo-v2.6:9b`, `gemma4:12b-it-qat` and `bonsai-2:27b`, through Ollama 0.40.22 with a 16k context, text only, thinking off. All three make valid tool calls and fit on the GPU (7.7 to 9.0 GB), though the Mac swaps heavily.
+
+**Tasks:** four local tasks on development boards. `place-charger` gets 10 minutes, the others 5. One run each, so small differences mean nothing. Baselines ran three at a time, models one at a time.
+
+Open connections left, then routing cost of the block as a percentage of the designer's. Costs only compare between boards with the same open connections.
+
+| Task (open at start) | Scripted | Mover | Random | MiMo | Gemma | Bonsai |
+| --- | --- | --- | --- | --- | --- | --- |
+| `place-charger` (22) | 9 | 10 | 9 | 17 | **7** | 22 |
+| `place-interface` (23) | **3**, 155% | 8 | 3, 182% | 23 | 19 | 23 |
+| `place-camera` (13) | 0, 169% | **0, 104%** | 0, 199% | 7 | 7 | 7 |
+| `camera-i2c` (9), routing only | 2, 65% | 2, 65% | 2, 120% | 2, 65% | 2, 65% | 2, 65% |
+
+No run added DRC errors or rule violations.
+
+**Findings**
+
+- **No model beats the baselines overall.** Gemma is the best of the three: it has the only win over a baseline, on `place-charger`, from a single run.
+- **The models ran out of time before routing.** Each placement takes about 8 to 30 s and each net about 8 to 10 s, one call at a time. Model time was about a fifth of the run for MiMo, a third for Gemma and half for Bonsai. Bonsai placed all ten `place-interface` parts and never routed a net.
+- **Order matters on a whole block.** Gemma placed all 12 charger parts and then routed. Mover routed each part as it went, and those tracks and the width rules blocked many later parts.
+- **MiMo got stuck on one part.** On `place-interface` it tried the same part at several angles 20 times, although the `+1V8` width rule rejected every one.
+- **Placement helps when it is finished.** On `place-camera`, Mover's routes cost 70.5 against 114.2 for Scripted, which never moves a part.
+
+- **`camera-i2c` was dropped:** all six policies ended with two open connections. `tof-sensor` (routing only, 8 nets) replaced it, and was itself replaced by `camera-control` after Neon's second review.
+
+These runs used the old loop, without stages or pictures.
+
+### Picture check
+
+Three routed blocks, one picture each, no lists. Each model named the net with the worst route out of 7 or 8, which guessing gets right about once in 8. The true answer is the largest `excess_mm`. Review times are for the first call of a transaction on `place-interface`, two boards each; later calls take 2 to 6 s.
+
+| | MiMo | Gemma | Bonsai |
+| --- | --- | --- | --- |
+| Worst route named correctly | 0 of 3 | 1 of 3 | 1 of 3 |
+| First review call, text only | 18 to 19 s | 32 s | 78 s |
+| First review call, with picture | 47 and 187 s | 36 to 37 s | 190 s, nothing edited (one board) |
+
+- No model reliably finds the worst route from the picture alone, so the exact lists stay essential.
+- KRT draws every highlighted track in one colour, which hid layer changes. `render.py` now uses one colour per layer.
+- MiMo and Bonsai kept asking for pictures after the limit. The refusal now tells them to make an edit. Neither has been rerun since.
+
+### First run of the staged loop (since replaced)
+
+Gemma with pictures on `place-camera`, one run of 5 minutes: 0 open connections (7 with the old loop). The first two stages took 121 s, and one review transaction then cut the score's routing cost from 329.1 to 299.9. That is about 101 for the block, against 70.5 for Mover and 114.2 for Scripted.
+
+### Rework after Neon's review
+
+**Faster edits.** On crowded boards a move took 25 to 45 s and often failed. It now takes 5 to 12 s without routing. Seven nets route in 14 s together against 46 s one by one.
+
+**Starting boards** (`scripts/m2_tasks.py`). Blocks are ripped up, their parts moved, and everything routed once. `far`: parts pushed 2.5 mm or more away. `near`: parts placed by Mover's rule, so that rule has little left to gain.
+
+| Board | Open | DRC errors | Block cost, % of designer's |
+| --- | --- | --- | --- |
+| `camera-far` | 0 | 8 (all in the original) | 193% |
+| `interface-far` | 1 | 0 | 153% (incomplete) |
+| `interface-near` | 4 | 0 | 194% (incomplete) |
+| `charger-near` | 1 | 0 | 138% (incomplete) |
+| `camera-control`, starts with the designer's placement | 0 | 8 (all in the original) | 101% |
+
+Every net of a task now has a width decision: a rule, or a place in `no_width_rule`, which leaves it to KiCad's minimum. Three limits taken from the designer's layout were loosened because they were artificial: the `+1V8` width, necks narrower than the pin they enter, and the size of the allowed area.
+
+**Focused picture, Gemma** (`scripts/m2_vision.py`, 20 questions each, development boards):
+
+| Question | Picture | Text | Both | Guessing |
+| --- | --- | --- | --- | --- |
+| Which net crosses the direct line? | 18, 18 | | | 33% |
+| Where is this part, within 1 mm? | 17, 15 | | | about 3% |
+| Which side of this part is free? | 10, 8 | 6, 6 | 10, 9 | 25% |
+
+The two numbers are before and after the part's tag moved from above the part to its corner. Neon suspected the tag hid the free space above, but Gemma still hardly ever answers "up", so that wasn't the cause. The first two questions pass clearly. The free-side question fails the bar of 10 set beforehand, so Gemma can find things in a picture but can't reliably judge free space from it. The comparison of Gemma with and without pictures decides whether they stay.
+
+**Short run of the new loop:** Gemma on `interface-near`, 5 minutes: 4 open connections down to 2, in 3 transactions and 9 edits. The first call takes 28 s, the first call of later transactions 17 to 18 s, and the rest about 4 s. Rerouting the 14-pad `+1V8` net after every move takes most of the time.
+
+### Fixes after Neon's second review
+
+- **Errors in `charger-near`:** all 8 came from KRT's leftover wide pieces (§1.2), not from a missing DRC. The builder now also rips up any net that still collides, so a start never adds errors.
+- **Blocked reroutes:** on `tof-sensor`, every attempt at `/MISO_1V8` was refused because KRT's retry also changed `+3V3`. The new switch stops that. KRT still can't route the net in any order tried, so the board can't separate policies and was dropped.
+- **Replacement:** on `fpga-adc`, no edit of Scripted helped in 5 minutes. On `camera-control` it went from 267.1 to 257.7.
+- **Focus:** the net drawn and described is now the worst one that wasn't routed in the last transaction. Before, a net that had been tried once was pushed to the back for the rest of the run.
+- **Scripted and Mover:** open nets get all three methods first, and are only retried when something other than length improves.
+- **Finding a free spot:** it now respects the board edge, the allowed area, through-hole pads and round courtyards. An extra 0.15 mm gap to other pads is gone.
+- **Equal edits:** a policy that ran out of ideas no longer sets the number of edits, and the table shows how many edits were really counted.
+
+**Short check on `charger-near`, 5 minutes:** Scripted went from 940.2 to 930.6. Gemma tried 10 edits and found no improvement. The one open connection, a ground pour cut in two, stayed open for both. This is one run each, not a result.
+
+### First comparison (2026-12-17)
+
+Five boards, 5 minutes each, up to 3 edits per transaction, **one run per policy**. Small differences are therefore not results. The three baselines ran side by side and Gemma ran alone, which if anything favours Gemma at equal time.
+
+Best score at equal time, as open connections / signal cost (camera boards keep their 8 original errors, all others have none):
+
+| Board | Start | Scripted | Mover | Random | Gemma, text | Gemma, pictures |
+|---|---|---|---|---|---|---|
+| camera-control | 0 / 267.1 | **0 / 257.7** | 0 / 259.7 | 0 / 259.3 | 0 / 266.8 | 0 / 261.0 |
+| camera-far | 0 / 329.5 | 0 / 313.1 | **0 / 270.8** | 0 / 297.8 | 0 / 294.7 | 0 / 294.7 |
+| charger-near | 1 / 940.2 | **1 / 930.6** | 1 / 937.5 | 1 / 939.5 | 1 / 940.2 | 1 / 940.2 |
+| interface-far | 1 / 1154.8 | 1 / 1154.3 | 1 / 1144.2 | **1 / 1143.1** | 1 / 1154.7 | 1 / 1154.7 |
+| interface-near | 4 / 1201.2 | 2 / 1221.1 | 2 / 1237.5 | **2 / 1177.4** | 2 / 1179.3 | 4 / 1162.7 |
+| Sum of ranks, equal time (lower is better) | | 13 | 12 | 11 | 18.5 | 20.5 |
+| Sum of ranks, equal edits | | 14.5 | 11 | 16.5 | 15 | 18 |
+
+- **Gemma does not beat the baselines.** At equal time both versions rank below all three, including Random. At equal edits, text-only Gemma is level with Scripted and Random.
+- **The baselines can't be separated** at equal time (11 to 13).
+- **Pictures did not help.** Pictures won one board, text won one, three were ties. Pictures also cost more model time (7.9 s per edit against 6.4 s).
+- **Time:** the model took 26% (text) and 35% (pictures) of the run. Most of the rest is routing and DRC, so a faster model alone would not close the gap.
+
+What the logs show:
+
+- **Wasted edits:** 27 of 66 (text) and 25 of 69 (pictures) were refused or changed nothing. 15 and 12 of those repeated an earlier call exactly. On `camera-far`, text-only Gemma spent its last five transactions on reroutes that changed nothing.
+- **A gap in the loop lets this happen:** a useless edit is only remembered if it was alone in its transaction. Gemma used all 3 edits in 20 of its 25 (text) and 20 of 27 (pictures) transactions, so its no-change reroutes were run again.
+- **Options hardly used:** 27 of 34 reroutes (text) were plain. Scripted's and Mover's gains on the camera boards came largely from `via_cost: 30`.
+- **Large transactions:** with three edits scored together, a good edit can be hidden by a bad one. Mover submits after each edit.
+- **Forbidden nets:** pictures-Gemma asked 7 times to reroute a net outside its scope, usually `+1V8`.
+
+### Gemma rerun after three fixes (2026-12-17)
+
+1. **Repeats:** the loop remembers every edit that changed nothing, also when it shared a transaction with others.
+2. **Scoring:** Gemma's transaction is submitted as soon as an edit changes the board. Moves with `route=false` wait for the next edit that routes.
+3. **Hint:** when a reroute changes nothing, the reply says to try `via_cost` 30 or move a part. The prompt says the same.
+
+Only Gemma was rerun, one run per board. The baselines are the ones from the first comparison.
+
+| Board | Best baseline | Gemma, text: before → after | Gemma, pictures: before → after |
+|---|---|---|---|
+| camera-control | **0 / 257.7** (Scripted) | 0 / 266.8 → 0 / 267.1 | 0 / 261.0 → 0 / 260.4 |
+| camera-far | **0 / 270.8** (Mover) | 0 / 294.7 → 0 / 294.7 | 0 / 294.7 → 0 / 273.7 |
+| charger-near | 1 / 930.6 (Scripted) | 1 / 940.2 → **1 / 916.5** | 1 / 940.2 → **1 / 916.5** |
+| interface-far | 1 / 1143.1 (Random) | 1 / 1154.7 → **1 / 1136.5** | 1 / 1154.7 → 1 / 1136.8 |
+| interface-near | **2 / 1177.4** (Random) | 2 / 1179.3 → 2 / 1185.3 | 4 / 1162.7 → 3 / 1121.0 |
+
+Sum of ranks among the three baselines and the two new Gemma runs, lower is better:
+
+| | Scripted | Mover | Random | Gemma, text | Gemma, pictures |
+|---|---|---|---|---|---|
+| Equal time | 17 | 16 | 15 | 12.5 | 14.5 |
+| Equal edits | 16.5 | 15 | 17.5 | 13.5 | 12.5 |
+
+- **Gemma went from last to level or slightly ahead.** It beat every baseline on `charger-near` and `interface-far`; a baseline was best on the other three.
+- **This is not proof yet:** the gaps between the rank sums are small, there is one run each, the fixes came from watching these same five boards, and the baselines ran side by side while Gemma ran alone.
+- **Wasted edits** fell from 27 of 66 to 7 of 64 (text) and from 25 of 69 to 11 of 72 (pictures). The number of edits stayed about the same.
+- **Pictures:** still undecided. Pictures won two boards, text won two, one was a tie.
+- **What still goes wrong:** 5 of 35 (text) and 7 of 38 (pictures) transactions ended on a part moved with `route=false`, so a half-routed board was scored. None of them became the best. Four were on `interface-near` with pictures, where it spent most of the run with 13 to 17 open connections.
+
+### Repeat runs (2026-12-17)
+
+**Fix first:** if a transaction ends by submit or by running out of edits, the loop now routes the nets that `route=false` moves left without tracks (`finish_moves`). It ran 35 times in these runs, and 15 of those transactions became the new best. Before the fix it was 0 of 12.
+
+Random and both Gemma versions ran on all five boards with two new seeds, strictly one at a time. Scripted and Mover were not repeated; their numbers come from the first comparison, when the baselines ran side by side, so they may be slightly low.
+
+Best score after 5 minutes, seed 1 and seed 2:
+
+| Board | Scripted | Mover | Random | Gemma, text | Gemma, pictures |
+|---|---|---|---|---|---|
+| camera-control | **0 / 257.7** | 0 / 259.7 | 0 / 266.2, 0 / 260.0 | 0 / 267.1, 0 / 267.1 | 0 / 260.4, 0 / 260.4 |
+| camera-far | 0 / 313.1 | **0 / 270.8** | 0 / 286.8, 0 / 314.9 | 0 / 273.7, 0 / 273.7 | 0 / 294.7, 0 / 274.3 |
+| charger-near | 1 / 930.6 | 1 / 937.5 | 1 / 921.3, 0 / 932.8 | 1 / 916.5, 1 / 916.5 | 1 / 940.2, 1 / 940.2 |
+| interface-far | 1 / 1154.3 | 1 / 1144.2 | 1 / 1144.5, 1 / 1153.9 | 1 / 1154.5, 1 / 1131.2 | 1 / 1154.1, 1 / 1136.9 |
+| interface-near | 2 / 1221.1 | 2 / 1237.5 | 1 / 1168.8, 2 / 1213.8 | 3 / 1201.1, 0 / 1188.1 | 3 / 1176.2, 1 / 1217.8 |
+
+Every Gemma run against every Random run on the same board (20 pairs from two seeds each, so the pairs are not independent):
+
+| | Equal time | Equal edits |
+|---|---|---|
+| Gemma, text against Random | 10 won, 10 lost | 15 won, 5 lost |
+| Gemma, pictures against Random | 8 won, 12 lost | 13 won, 5 lost, 2 tied |
+| Gemma, pictures against text | 8 won, 12 lost | 8 won, 11 lost, 1 tied |
+
+- **Gemma has no lead at equal time.** Text is level with Random, pictures are slightly behind it. Against Mover's single run, text won 4 and lost 6, pictures won 2 and lost 8. The small lead of the earlier rerun was luck or tuning.
+- **Its choices are better than random ones.** At equal edits both versions clearly beat Random. Text is about level with Mover (6 won, 4 lost).
+- **Speed cancels that out.** Gemma made 68 to 75 edits per five boards, Random 136. The model itself took 31% (text) and 39% (pictures) of the time; Gemma's edits are also larger and take longer to route.
+- **Pictures don't pay off** with this model and prompt: they are no better at equal edits and cost about 25% more model time.
+- **Luck is large:** on `interface-near`, Gemma with text closed all 4 open connections with one seed and only 1 with the other. On `charger-near`, one Random run was the only one ever to close the last open connection.
+
+**Not done yet:** using Gemma only after a fast policy has run out of ideas, longer runs, MiMo and Bonsai on the new picture, and thinking.

@@ -3,7 +3,7 @@ import random
 
 
 class Scripted:
-    """Reroute the worst net, one per transaction: first with defaults, then with vias made expensive."""
+    """Reroute the worst net, one per transaction: with defaults, with vias made expensive, and together with the nets in its way. Open nets get all three first."""
     name = "scripted"
 
     def __init__(self, seed=0):
@@ -12,15 +12,42 @@ class Scripted:
     def act(self, obs):
         if obs["results"]:
             return "submit", {}
-        if obs["best"] != self.best:   # a better board makes old failures worth retrying
-            self.best, self.tried = obs["best"], set()
-        for options in ({}, {"via_cost": 30}):
-            for row in obs["suspects"]:
-                key = (row["net"], bool(options))
-                if key not in self.tried:
-                    self.tried.add(key)
-                    return "reroute_net", {"net": row["net"], **options}
+        if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
+            unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:3] == self.best[:3] else set()
+            self.best, self.tried = obs["best"], {t for t in self.tried if t[0] in unfinished}
+        for unfinished, how in [(True, "plain"), (True, "with blockers"), (True, "few vias"), (False, "plain"), (False, "few vias"), (False, "with blockers")]:
+            for row in (r for r in obs["suspects"] if r["open"] == unfinished):
+                if (row["net"], how) in self.tried or (how == "with blockers" and not row["blocking_nets"]):
+                    continue
+                self.tried.add((row["net"], how))
+                if how == "with blockers":
+                    return "reroute_nets", {"nets": [row["net"], *row["blocking_nets"][:2]]}
+                return "reroute_net", {"net": row["net"], **({"via_cost": 30} if how == "few vias" else {})}
         return "escalate", {"reason": "every suspect net has been tried without improvement"}
+
+
+def places(parts):
+    parts = [p for p in parts if p["connects"]]
+    for p in sorted(parts, key=lambda p: -max(c["mm"] for c in p["connects"])):
+        yield p["ref"], min(p["connects"], key=lambda c: (c["pins"], -c["mm"]))["nearest"]
+
+
+class Mover(Scripted):
+    """A tougher baseline for placement: put each part, farthest first, next to a pad it connects to, then route like Scripted.
+    The pad is on its smallest net: a resistor belongs at the pin it serves, not anywhere on a shared supply."""
+    name = "mover"
+
+    def __init__(self, seed=0):
+        super().__init__(seed)
+        self.placed = set()
+
+    def act(self, obs):
+        if not obs["results"]:
+            for ref, pad in places(obs["parts"]):
+                if ref not in self.placed:
+                    self.placed.add(ref)
+                    return "place_near", {"ref": ref, "pad": pad}
+        return super().act(obs)
 
 
 class Random:
@@ -38,10 +65,15 @@ class Random:
             return "submit", {}
         if obs["movable"] and r.random() < 0.3:
             ref = r.choice(obs["movable"])
+            links = [c for p in obs["parts"] if p["ref"] == ref for c in p["connects"]]
+            if links and r.random() < 0.5:
+                return "place_near", {"ref": ref, "pad": r.choice(links)["nearest"]}
             if r.random() < 0.25:
                 return "rotate_component", {"ref": ref, "angle": r.choice([90, 180, 270])}
             return "move_component", {"ref": ref, "dx": r.choice([-1, -.5, -.25, 0, .25, .5, 1]), "dy": r.choice([-1, -.5, -.25, .25, .5, 1])}
+        if len(obs["nets"]) > 2 and r.random() < 0.3:
+            return "reroute_nets", {"nets": r.sample(obs["nets"], r.randint(2, 3))}
         return "reroute_net", {"net": r.choice(obs["nets"]), "via_cost": r.choice([1, 3, 7.5, 15, 30])}
 
 
-POLICIES = {p.name: p for p in (Scripted, Random)}
+POLICIES = {p.name: p for p in (Scripted, Mover, Random)}

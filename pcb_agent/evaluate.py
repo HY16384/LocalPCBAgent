@@ -21,9 +21,16 @@ def drc(pcb, save=False):
                            capture_output=True, text=True, timeout=300)
         if p.returncode or not out.exists():
             raise RuntimeError(f"kicad-cli DRC failed: {p.stdout}{p.stderr}")
-        d = json.loads(out.read_text())
+        d = json.loads(file_names(out.read_text(), Path(pcb).read_text()))
     d.pop("date", None)
     return d
+
+
+def file_names(report, board):
+    """KiCad reports a net stored as A{slash}B as A/B. Put the stored name back, so nets match ours."""
+    for n in set(re.findall(r'\(net (?:\d+ )?"([^"]*\{slash\}[^"]*)"', board)):
+        report = report.replace(f"[{n.replace('{slash}', '/')}]", f"[{n}]")
+    return report
 
 
 def errors(d, ref=None):
@@ -38,10 +45,12 @@ def open_nets(d):
             if (m := re.search(r"\[(.+?)\] (?:of|on) ", i["description"]))}
 
 
-def problems(d, limit=8):
-    """Open connections and DRC errors in words, so a policy can see what its last transaction broke."""
-    rows = ["open: " + " <-> ".join(i["description"] for i in u["items"]) for u in d["unconnected_items"]]
-    rows += [f"{v['type']}: " + " / ".join(i["description"] for i in v["items"]) for v in d["violations"] if v["severity"] == "error"]
+def problems(d, inside=lambda pt: True, limit=8):
+    """Open connections and DRC errors in words, so a policy can see what its last transaction broke.
+    Only those that touch its area are listed: it can't fix the rest."""
+    near = lambda v: any("pos" not in i or inside((i["pos"]["x"], i["pos"]["y"])) for i in v["items"])
+    rows = ["open: " + " <-> ".join(i["description"] for i in u["items"]) for u in d["unconnected_items"] if near(u)]
+    rows += [f"{v['type']}: " + " / ".join(i["description"] for i in v["items"]) for v in d["violations"] if v["severity"] == "error" and near(v)]
     return rows[:limit] + ([f"and {len(rows) - limit} more"] if len(rows) > limit else [])
 
 
@@ -56,10 +65,10 @@ def score(b, d, spec=None):
 
 
 def triage(b, nets=None):
-    """Routed signal nets, worst first, by how far their cost exceeds an ideal direct route."""
+    """Signal nets, worst first, by how far their cost exceeds an ideal direct route. Unrouted nets only appear when named in `nets`."""
     rows = []
-    for n in {c.net for c in b.copper} - b.zone_nets:
-        if len(b.pads[n]) < 2 or (nets is not None and n not in nets):
+    for n in ({c.net for c in b.copper} if nets is None else set(nets)) - b.zone_nets:
+        if len(b.pads[n]) < 2:
             continue
         length, vias, ideal = b.length(n), b.vias(n), ideal_length(b.pads[n])
         rows.append(dict(net=n, length_mm=round(length, 2), vias=vias, ideal_mm=round(ideal, 2),

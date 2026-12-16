@@ -1,15 +1,19 @@
 """Checks that need neither KiCad nor the router.  python -m unittest discover tests"""
+import http.server
+import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from pcb_agent import evaluate, loop
-from pcb_agent.board import Board, ideal_length
+from pcb_agent import evaluate, loop, model, policies
+from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
 from pcb_agent.spec import Classes, DiffPair, NetWidth, Scope, Spec
-from pcb_agent.tools import Rejected, Tools, too_narrow
+from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, too_narrow
 
 
 def part(ref, x, net1, net2):
@@ -22,6 +26,7 @@ def track(net, *p, locked=""):
 
 
 BOARD = "(kicad_pcb " + "\n".join([
+    '(layers (0 "F.Cu" signal) (2 "B.Cu" signal))',
     part("C1", 0, "SIG", "GND"), part("C2", 10, "SIG", "GND"), part("J1", 20, "SIG2", "GND"), part("R1", 30, "SIG2", "X(1)"),
     track("SIG", -1, 0, 9, 0), track("SIG2", 19, 0, 29, 0, locked="(locked yes)"),
     track("GND", 1, 0, 1, 2), '(via (at 1 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))',   # serves C1 only
@@ -119,10 +124,37 @@ class Fast(unittest.TestCase):
         (self.src / "b.kicad_pcb").write_text(BOARD.replace('"SIG2"', '"VBAT"'))
         b = Board(self.src / "b.kicad_pcb")
         self.assertRaisesRegex(ValueError, "VBAT", Spec(declared=True).check, b, classes)
-        Spec(declared=True, no_width_rule=["VBAT"]).check(b, classes)
+        waived = Spec(declared=True, no_width_rule=["VBAT"])
+        self.assertRaisesRegex(ValueError, "minimum track width", waived.check, b, classes)   # nothing would limit it
+        classes.board_min = .1
+        waived.check(b, classes)
         f = self.dir / "spec.json"
         f.write_text('{"version": 1, "hard_constraints": {"separation": []}}')
         self.assertRaisesRegex(ValueError, "separation", Spec.load, f)
+
+    def test_leftover_wide_piece_in_a_pad_is_thinned(self):
+        wide = lambda *p: track("SIG", *p).replace("(width 0.2)", "(width 1)")
+        (self.src / "b.kicad_pcb").write_text(BOARD.replace(track("SIG", -1, 0, 9, 0), wide(-1, 0, 9, 0) + wide(8.8, .2, 9, 0)))
+        t = Tools(self.src)
+        with t._scratch() as s:
+            t._thin_ends(s, ["SIG"])
+            self.assertEqual(sorted(c.size for c in s.board.copper if c.net == "SIG"), [.6, 1])   # only the piece that lies inside the pad
+
+    def test_free_spots_stay_on_the_board_and_in_scope(self):
+        edge = "".join(f'(gr_line (start {a} {b}) (end {c} {d}) (layer "Edge.Cuts"))' for a, b, c, d in ((-3, -2, 35, -2), (35, -2, 35, 9), (35, 9, -3, 9), (-3, 9, -3, -2)))
+        (self.src / "b.kicad_pcb").write_text(BOARD[:-1] + edge + ")")
+        t = Tools(self.src)
+        find = lambda scope: _free_spots(t.board, "R1", (25, -2.5), 0, 7, {"SIG2", "X(1)"}, t.classes, scope)
+        self.assertTrue(find(Scope()) and all(y > -1.7 for _, y in find(Scope())))
+        self.assertTrue(all(y >= 4 for _, y in find(Scope(allowed_bbox=[-3, 4, 35, 9]))))
+
+    def test_scripted_finishes_open_nets_first(self):
+        row = lambda net, open: dict(net=net, open=open, blocking_nets=["B"])
+        obs, p = dict(results=[], suspects=[row("O", True), row("L", False)], best=(1, 0, 0, 9.)), policies.Scripted()
+        self.assertEqual([p.act(obs)[0] for _ in range(3)], ["reroute_net", "reroute_nets", "reroute_net"])
+        self.assertEqual(p.act(obs)[1], {"net": "L"})
+        self.assertEqual(p.act({**obs, "best": (1, 0, 0, 8.)})[1], {"net": "L"})   # shorter only: the open net is not tried again
+        self.assertEqual(p.act({**obs, "best": (0, 0, 0, 8.)})[1], {"net": "O"})
 
     def test_pair_rule(self):
         """Two 10 mm tracks, 0.2 mm wide with a 0.2 mm gap."""
@@ -162,6 +194,165 @@ class Fast(unittest.TestCase):
             s.write(s.board.text.replace(track("SIG", -1, 0, 9, 0), track("SIG", -1, 0, 6, 0) + track("SIG", 6, 0, 9, 0).replace("0.2", "0.16")))
             self.assertRaisesRegex(Rejected, "3.0 mm long", t._accept, s, {"SIG"})
 
+    def test_local_task(self):
+        """The goal, nets, parts and problems shown are those of the assigned area."""
+        (self.dir / "spec.json").write_text(json.dumps(dict(version=1, goal="Shorten SIG.",
+                                                            scope=dict(allowed_nets=["SIG"], allowed_refs=[], allowed_bbox=[-3, -3, 13, 3]))))
+        spec = Spec.load(self.dir / "spec.json")
+        row = lambda x: {"type": "clearance", "severity": "error", "items": [{"description": f"at {x}", "pos": {"x": x, "y": 0}}]}
+        d = {"violations": [row(5), row(25)], "unconnected_items": []}
+        seen = []
+
+        class Rip:
+            name = "rip"
+
+            def act(self, obs):
+                seen.append(obs)
+                return ("submit", {}) if obs["results"] else ("rip_up_nets", {"nets": ["SIG"]})
+        with mock.patch.object(loop, "drc", lambda *a, **k: d), mock.patch.object(Tools, "_drc", lambda *_: d):
+            r = loop.Harness(self.src, self.dir / "run", loop.Limits(transactions=1), spec).run(Rip())
+        self.assertEqual((r["best"][3], seen[0]["goal"]), (10.0, "Shorten SIG."))
+        self.assertEqual(seen[0]["parts"], [])
+        self.assertEqual((seen[0]["problems"], seen[0]["nets"], seen[0]["movable"]), (["clearance: at 5"], ["SIG"], []))
+
+    def test_parts_and_mover(self):
+        t = Tools(self.src, Spec(Scope(allowed_refs=["C2"])))
+        parts = t.describe_parts()
+        self.assertEqual(parts, [dict(ref="C2", at=[10.0, 0.0], angle=0.0, connects=[dict(net="SIG", pins=2, pin="1", pad=[9.0, 0.0], nearest="C1.1", at=[-1.0, 0.0], mm=10.0)])])
+        act = policies.POLICIES["mover"]().act
+        obs = dict(results=[], parts=parts, best=1, suspects=[])
+        self.assertEqual(act(obs), ("place_near", {"ref": "C2", "pad": "C1.1"}))
+        self.assertEqual(act(obs)[0], "escalate")           # every part placed, nothing left to route
+        with mock.patch.object(Tools, "_pose", lambda self, ref, dx, dy, *_: (ref, dx, dy)):
+            self.assertEqual(t.call("place_near", {"ref": "C2", "pad": "C1.1", "angle": 0}), ("C2", -10.0, 0.0))
+            _, dx, dy = t.call("place_near", {"ref": "C2", "pad": "C1.1"})   # turned so that the part points away from C1
+            self.assertEqual((round(dx, 3), round(dy, 3)), (-12.0, 0.0))
+            self.assertEqual(t.call("place_at", {"ref": "C2", "x": 4, "y": 1}), ("C2", -6.0, 1.0))
+            self.assertRaises(Rejected, t.call, "place_near", {"ref": "C2", "pad": "C2.1"})
+
+    def test_reroute_order_and_overlaps(self):
+        """Nets are routed in the order given, and a part on another net's track is noticed without KiCad."""
+        t, routed, b = Tools(self.src), [], Board(self.src / "b.kicad_pcb")
+
+        def route(_, s, nets, *options):
+            routed.append((nets, options, [n for n in ("SIG",) if s.board.length(n)]))
+            return False
+        with mock.patch.object(Tools, "_route", route):
+            self.assertTrue(t.call("reroute_nets", {"nets": ["X(1)", "SIG"], "via_cost": 20})["incomplete"])
+        how = ("--ordering", "original", "--via-cost", 200)
+        self.assertEqual(routed, [(["X(1)"], how, []), (["SIG"], how, [])])   # SIG is ripped up before X(1) is routed
+        self.assertRaises(Rejected, t.call, "reroute_nets", {"nets": ["GND"]})
+        box = Pad("", "", "", 0, 0, 2, 1, 0, [])
+        self.assertEqual([overlap(box, box._replace(x=x, angle=a)) for x, a in ((1.9, 0), (2.1, 0), (1.6, 90), (1.4, 90))], [True, False, False, True])
+        self.assertEqual((_on_tracks(b, "C1", set(), t.classes), _on_tracks(b, "C1", {"SIG"}, t.classes)), (["SIG"], []))   # SIG runs over C1's GND pad
+
+    def test_render(self):
+        """The picture command runs, prints its legend and refuses unknown nets."""
+        import contextlib, io
+        from pcb_agent import render
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            render.main(str(self.src / "b.kicad_pcb"), str(self.dir / "x.png"), '{"target": "SIG", "blockers": ["GND"], "parts": ["C2"]}')
+        self.assertIn("yellow box 1 = part C2", out.getvalue())
+        self.assertIn("orange A = GND", out.getvalue())
+        self.assertTrue((self.dir / "x.png").stat().st_size)
+        self.assertRaisesRegex(SystemExit, "unknown nets", render.main, str(self.src / "b.kicad_pcb"), "x", '{"target": "NO"}')
+
+    def test_blockers(self):
+        t = Tools(self.src)
+        self.assertEqual(t.blockers("SIG"), ["pad C1.2", "track of GND", "via of GND"][:2])   # SIG runs along y = 0 past C1.2; the via is 2 mm away
+        self.assertEqual(t.blockers("X(1)"), [])
+
+    def test_zoom_limit(self):
+        """Zooming costs no edit, stops after two pictures, never changes the tool list, and a bad request gets a reason."""
+        m = model.Model("fake")
+        crop = lambda *b: ("render_crop", {"target": "SIG", "bbox": list(b)})
+        replies = iter([crop(0, 0, 9, 9), crop(5, 5, 0, 0), crop(0, 0, 9, 9), ("rip_up_nets", {"nets": ["SIG"]})])
+        offered = []
+
+        def ask():
+            offered.append(m.zooms)
+            return next(replies)
+
+        def picture(obs, options, answer=False):
+            m.messages.append({"role": "user", "content": [options]})
+        obs = dict(results=[], goal="", bbox=[0, 0, 20, 20], nets=["SIG"], focus=[], pcb="x", score=(1,), best=(1,), edits_left=6, problems=[],
+                   constraint_violations=[], suspects=[], history=[], parts=[], layers=["F.Cu"], movable=[])
+        with mock.patch.object(m, "_ask", ask), mock.patch.object(m, "_picture", picture):
+            self.assertEqual(m.act(obs)[0], "rip_up_nets")
+        self.assertEqual(offered, [2, 1, 0, 0])
+        self.assertIn("x0 < x1", json.dumps(m.messages))
+        self.assertEqual((m.stats["zooms"], m.stats["refused_zooms"], m.stats["invalid_replies"]), (2, 1, 0))
+
+    def test_model_is_scored_after_each_edit(self):
+        """A change is scored at once, a move without routes waits, and a useless reroute gets a hint instead."""
+        edit = lambda changed, tool="place_near", **args: dict(tool=tool, args=args, ok=True, changed=changed)
+        obs = lambda r: dict(results=[r], edits_left=2)
+        for r, asked in ((edit(True, ref="R1"), False), (edit(True, ref="R1", route=False), True), (edit(False, "reroute_nets", nets=["SIG"]), True)):
+            m = model.Model("fake")
+            with mock.patch.object(m, "_ask", lambda: ("abandon", {})):
+                self.assertEqual(m.act(obs(r))[0], "abandon" if asked else "submit")
+        self.assertIn("Try via_cost 30", m.messages[-1]["content"])
+        self.assertNotIn("Try via_cost", model.said(edit(False, "reroute_nets", nets=["SIG"], via_cost=30))["hint"])
+
+    def test_unrouted_moves_are_finished(self):
+        """A transaction that ends on a move with route=false gets that part's nets routed, but not nets that have tracks by then."""
+        empty, calls = {"violations": [], "unconnected_items": []}, []
+
+        class Move:
+            name = "move"
+
+            def act(self, obs):
+                return "place_at", {"route": False}
+
+        def edit(tools, name, args):
+            calls.append((name, args.get("nets")))
+            if name == "place_at":
+                tools.pcb.write_text(tools.board.without([c for c in tools.board.copper if c.net == "SIG"]))
+                tools.reload()
+                return {"changed": True, "maybe_open": ["SIG"]}
+            raise Rejected("no way")   # must not stop the run
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
+            loop.Harness(self.src, self.dir / "run", loop.Limits(max_edits=1, transactions=1)).run(Move())
+        self.assertEqual(calls, [("place_at", None), ("reroute_nets", ["SIG"])])
+        calls.clear()
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), \
+                mock.patch.object(Tools, "call", lambda *a: calls.append(a[1]) or {"changed": True, "maybe_open": ["SIG"]}):
+            loop.Harness(self.src, self.dir / "run2", loop.Limits(max_edits=1, transactions=1)).run(Move())
+        self.assertEqual(calls, ["place_at"])   # SIG still has its tracks
+
+    def test_useless_edit_is_remembered_among_others(self):
+        empty, calls = {"violations": [], "unconnected_items": []}, []
+
+        class Repeat:
+            name = "repeat"
+
+            def act(self, obs):
+                return "edit", {"n": len(obs["results"]) % 2}
+
+        def edit(tools, name, args):
+            calls.append(args["n"])
+            return {"changed": False}
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
+            loop.Harness(self.src, self.dir / "run", loop.Limits(max_edits=3, transactions=3)).run(Repeat())
+        self.assertEqual(calls, [0, 1])   # nine tries, two real ones
+
+    def test_time_running_out_keeps_finished_edits(self):
+        empty = {"violations": [], "unconnected_items": []}
+
+        class Slow:
+            name = "slow"
+
+            def act(self, obs):
+                time.sleep(.3 * bool(obs["results"]))
+                return "rip_up_nets", {"nets": ["SIG"]}
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty):
+            r = loop.Harness(self.src, self.dir / "run", loop.Limits(seconds=.25)).run(Slow())
+        self.assertEqual((r["stop"], r["transactions"], r["best"][3]), ("time", 1, 10.0))
+
+    def test_report_uses_stored_net_names(self):
+        self.assertEqual(evaluate.file_names("Pad 1 [A/B] of U1, [/A/B]", '(net "A{slash}B")'), "Pad 1 [A{slash}B] of U1, [/A/B]")
+
     def test_net_patterns(self):
         self.assertEqual([pattern(n) for n in ("Net-(U1-A)", "/D[0]", "-12V")], ["Net-(U1-A)", "/D[[]0]", "?12V"])
 
@@ -177,7 +368,7 @@ class Fast(unittest.TestCase):
                 if obs["results"]:
                     return "submit", {}
                 self.n += 1
-                return "edit", {}
+                return "edit", {"n": self.n}
 
         def edit(tools, name, args):
             tools.pcb.write_text(tools.pcb.read_text() + " ")
@@ -190,6 +381,53 @@ class Fast(unittest.TestCase):
         verdicts = [l.split('"verdict": "')[1].split('"')[0] for l in (self.dir / "run/log.jsonl").read_text().splitlines() if "verdict" in l]
         self.assertEqual(verdicts, ["best", "kept", "kept", "reverted_to_best"])
         self.assertEqual((self.dir / "run/best/b.kicad_pcb").read_text(), BOARD + " ")   # exactly one edit
+
+    def test_bad_arguments_are_rejected(self):
+        t = Tools(self.src)
+        for name, args in (("move_component", {"ref": "R1", "dx": float("nan"), "dy": 0}), ("move_component", {"ref": "R1", "dx": "1", "dy": 0}),
+                           ("reroute_net", {"net": "SIG", "waypoints": [[1]]}), ("reroute_net", {"net": "SIG", "layer_costs": ["F.Cu"]}),
+                           ("reroute_net", {"net": ["SIG"]}), ("reroute_net", {}), ("submit_all", {})):
+            self.assertRaises(Rejected, t.call, name, args)
+        self.assertTrue(t.call("rip_up_nets", {"nets": ["SIG"], "why": None})["changed"])   # null means "not given"
+
+    def test_model_policy_against_a_fake_server(self):
+        """Good calls, replies that are not tool calls, broken JSON and a server error, in one unattended run."""
+        call = lambda name, args: (200, {"choices": [{"message": {"content": "", "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": name, "arguments": args}}]}}], "usage": {"prompt_tokens": 5}})
+        prose = (200, {"choices": [{"message": {"content": "I would reroute SIG."}}]})
+        move = call("move_component", '{"ref": "J1", "dx": 1, "dy": 0}')   # J1 may not move
+        replies = iter([prose, call("submit", "{}"), move, call("rip_up_nets", '{"nets": ["SIG"]}'),   # changes the board, so it is scored without a submit
+                        call("rip_up_nets", "{nets"), (500, {}), prose, move, move, call("submit", "{}")])
+        seen = []
+
+        class Fake(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                code, body = next(replies)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *_):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        empty = {"violations": [], "unconnected_items": []}
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty):
+            r = loop.Harness(self.src, self.dir / "run", loop.Limits(transactions=3)).run(
+                model.Model("fake", images=False, url=f"http://127.0.0.1:{server.server_port}/v1"))
+        self.assertEqual((r["stop"], len(seen)), ("transactions", 10))
+        first, then = seen[3]["messages"], seen[4]["messages"]
+        self.assertEqual([m["role"] for m in first], ["system", "user", "user", "assistant", "tool", "assistant", "tool"])
+        self.assertEqual(then[:len(first)], first)   # the conversation goes on, so the server can reuse it
+        self.assertEqual([m["role"] for m in then[len(first):]], ["assistant", "tool", "user"])
+        self.assertIn('"transaction": "best"', then[-2]["content"])   # the next transaction sees the outcome
+        log = [json.loads(l) for l in (self.dir / "run/log.jsonl").read_text().splitlines()]
+        self.assertEqual([x.get("invalid_replies", 0) for x in log if x["type"] == "transaction"], [1, 3, 0])
+        why = [x["result"]["reason"] for x in log if x.get("tool") == "move_component"]
+        self.assertEqual([w.startswith("already tried") for w in why], [False, False, True])   # only on an unchanged board
 
 
 if __name__ == "__main__":

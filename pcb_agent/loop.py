@@ -10,7 +10,8 @@ from pathlib import Path
 
 from . import krt, policies
 from .board import Board
-from .evaluate import drc, errors, problems, score, triage
+from .evaluate import drc, errors, open_nets, problems, score, triage
+from .model import Model
 from .project import Snapshots, copy_project, fingerprint
 from .spec import Spec
 from .tools import Rejected, Tools
@@ -27,14 +28,14 @@ class Limits:
 
 class Harness:
     def __init__(self, src, run, limits=None, spec=None):
-        self.run_dir, self.limits = Path(run), limits or Limits()
+        self.run_dir, self.limits, self.edits = Path(run), limits or Limits(), 0
         if self.run_dir.exists() and any(self.run_dir.iterdir()):
             raise FileExistsError(f"{run} is not empty")
         copy_project(src, self.run_dir / "work")
         self.snaps = Snapshots(self.run_dir / "work", self.run_dir / "snapshots")
         self.tools = Tools(self.run_dir / "work", spec)
         self.rules = fingerprint(self.run_dir / "work", boards=False)
-        self.rejections, self.results = [], []
+        self.results, self.history, self.useless = [], [], {}
 
     def log(self, **record):
         with open(self.run_dir / "log.jsonl", "a") as f:
@@ -48,13 +49,24 @@ class Harness:
         return [text for _, text in self.tools.spec.violations(self.tools.board)]
 
     def observe(self):
-        """What a policy sees. A model will get this as text."""
+        """What a policy sees. A model gets this as text."""
         b, scope = self.tools.board, self.tools.scope
         nets = [n for n in b.pads if scope.can_route(n) and n not in b.zone_nets and len(b.pads[n]) > 1]
-        # Nets that break a hard constraint come first: that tier outweighs routing cost.
-        suspects = sorted(triage(b, set(nets)), key=lambda r: not self.tools.spec.violations(b, r["net"]))
-        return dict(score=self.current_score, best=self.best_score, problems=problems(self.tools.known), constraint_violations=self.broken(), suspects=suspects[:10], nets=sorted(nets),
-                    movable=sorted(r for r in b.poses if scope.can_move(r)), rejections=self.rejections[-5:],
+        # Open nets come first, then nets that break a hard constraint: those tiers outweigh routing cost.
+        unfinished = open_nets(self.tools.known)
+        suspects = sorted(({**r, "open": r["net"] in unfinished} for r in triage(b, set(nets))),
+                          key=lambda r: (not r["open"], not self.tools.spec.violations(b, r["net"])))
+        for row in suspects[:10]:
+            row["in_the_way"] = self.tools.blockers(row["net"])
+            names = dict.fromkeys(w.split(" of ", 1)[1] for w in row["in_the_way"] if " of " in w)
+            row["blocking_nets"] = [n for n in names if n in nets]
+        # One suspect is described in full and drawn: the worst one not routed in the last transaction. So an open net comes back every other time.
+        recent = {n for h in self.history[-1:] for r in h["edits"] for n in [r["args"].get("net"), *(r["args"].get("nets") or [])] if isinstance(n, str)}
+        focus = [self.tools.describe_net(s["net"]) for s in sorted(suspects[:10], key=lambda s: s["net"] in recent)[:1]]
+        return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.allowed_bbox,  history=self.history[-10:],
+                    focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
+                    problems=problems(self.tools.known, scope.inside), constraint_violations=self.broken(), suspects=suspects[:10],
+                    parts=self.tools.describe_parts(), nets=sorted(nets), movable=sorted(r for r in b.poses if scope.can_move(r)),
                     edits_left=self.limits.max_edits - self.edits, results=self.results)
 
     def restore(self, snap):
@@ -63,11 +75,10 @@ class Harness:
 
     def run(self, policy):
         start, lim = time.monotonic(), self.limits
-        self.edits = 0
         self.current_score = self.best_score = self.start_score = self.evaluate()
         self.best = self.current = self.snaps.save()
         best_drc = self.tools.known
-        self.log(type="start", policy=policy.name, krt_commit=krt.commit(), score=self.start_score, snapshot=self.best,
+        self.log(type="start", policy=policy.name, **(policy.describe() if hasattr(policy, "describe") else {}), krt_commit=krt.commit(), score=self.start_score, snapshot=self.best,
                  errors=dict(errors(self.tools.known)), limits=dataclasses.asdict(lim), spec=dataclasses.asdict(self.tools.spec),
                  constraint_violations=self.broken(), no_width_decision=self.tools.spec.undecided(self.tools.board, self.tools.classes),
                  no_pair_decision=self.tools.spec.undecided_pairs(self.tools.board))
@@ -85,10 +96,12 @@ class Harness:
             done += 1
             began, known, found = time.monotonic(), self.tools.known, None
             how, changed, spent = self.transact(policy, done, start)
-            broken = self.broken()
             if how == "submit" and changed:
+                self.finish_moves(done, spent)
+            broken = self.broken()
+            if how in ("submit", "time") and changed:   # work in progress when time runs out still counts
                 self.tools.ms.clear()
-                new, found = self.evaluate(), problems(self.tools.known)
+                new, found = self.evaluate(), problems(self.tools.known, self.tools.scope.inside)
                 spent += self.tools.ms
                 if new < self.best_score:
                     verdict, non_improving, stall = "best", 0, 0
@@ -106,8 +119,13 @@ class Harness:
                 verdict, new, stall = "no_change" if how == "submit" else how, None, stall + 1
                 self.restore(self.current)
                 self.tools.known = known
-                if how in ("escalate", "time"):
+                if how == "escalate":
                     stop = how
+            if how == "time":
+                stop = how
+            self.history.append(dict(edits=self.results, verdict=verdict, score=new))
+            if len(self.results) == 1 and verdict in ("kept", "reverted_to_best", "no_change"):
+                self.useless.setdefault(self.only_edit, f"the result was {verdict}, score {new}")
             self.log(type="transaction", n=done, verdict=verdict, score=new, problems=found, constraint_violations=broken, best=self.best_score, snapshot=self.current,
                      edits=self.edits, total_ms=round((time.monotonic() - began) * 1000), elapsed_s=round(time.monotonic() - start, 1), **spent)
         return self.finish(stop, done, start)
@@ -121,26 +139,56 @@ class Harness:
             t = time.monotonic()
             name, args = policy.act(self.observe())
             model_ms = round((time.monotonic() - t) * 1000)
+            extra = dict(getattr(policy, "stats", {}))   # tokens, invalid replies, render time
+            if extra:
+                policy.stats.clear()
+                model_ms -= extra.get("render_ms", 0)
+                spent.update(extra)
+                extra["note"] = policy.note
             spent["model_ms"] += model_ms
             if name in ("submit", "abandon", "escalate"):
-                self.log(type="control", transaction=n, tool=name, args=args, model_ms=model_ms)
+                self.log(type="control", transaction=n, tool=name, args=args, model_ms=model_ms, **extra)
                 return name, changed, spent
             self.edits += 1
+            key = (self.tools.board.text, name, json.dumps(args, sort_keys=True))
             self.tools.ms.clear()
             t = time.monotonic()
             try:
+                if key in self.useless:
+                    raise Rejected(f"already tried on this exact board: {self.useless[key]}")
                 result = {"ok": True, **self.tools.call(name, args)}
                 changed |= result["changed"]
+                if not result["changed"]:
+                    self.useless.setdefault(key, "it changed nothing")
             except Rejected as e:
                 result = {"ok": False, "reason": str(e)}
-                self.rejections.append(dict(tool=name, args=args, reason=str(e)))
+                self.useless.setdefault(key, str(e))
             if fingerprint(self.tools.work, boards=False) != self.rules:
                 raise RuntimeError("project rules or schematics changed; stopping the run")
             self.results.append(dict(tool=name, args=args, **result))
+            if self.edits == 1:
+                self.only_edit = key
             spent += self.tools.ms
             self.log(type="edit", transaction=n, tool=name, args=args, result=result, model_ms=model_ms,
-                     total_ms=round((time.monotonic() - t) * 1000), **self.tools.ms)
+                     total_ms=round((time.monotonic() - t) * 1000), **self.tools.ms, **extra)
         return "submit", changed, spent
+
+    def finish_moves(self, n, spent):
+        """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first."""
+        b = self.tools.board
+        left = {net for r in self.results if r["ok"] and r["args"].get("route") is False for net in r["maybe_open"] if net not in b.zone_nets and not b.length(net)}
+        if not left:
+            return
+        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net))}
+        self.tools.ms.clear()
+        t = time.monotonic()
+        try:
+            result = {"ok": True, **self.tools.call("reroute_nets", args)}
+        except Rejected as e:
+            result = {"ok": False, "reason": str(e)}
+        self.results[-1]["then_routed"] = result.get("nets", result)
+        spent += self.tools.ms
+        self.log(type="finish_moves", transaction=n, tool="reroute_nets", args=args, result=result, total_ms=round((time.monotonic() - t) * 1000), **self.tools.ms)
 
     def finish(self, stop, done, start):
         """Export the best board with its zones refilled, then check that it still scores the same."""
@@ -160,14 +208,24 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("project")
     p.add_argument("run")
-    p.add_argument("--policy", choices=policies.POLICIES, default="scripted")
+    p.add_argument("--policy", choices=[*policies.POLICIES, "model"], default="scripted")
+    p.add_argument("--model", help="model name on the server, for --policy model")
+    p.add_argument("--images", action=argparse.BooleanOptionalAction, default=True, help="show the model pictures of the board")
+    p.add_argument("--reasoning", default="none", help="reasoning_effort sent to the server; empty to leave it out")
+    p.add_argument("--url", default="http://localhost:11434/v1", help="OpenAI-compatible endpoint")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--spec", help="Hybrid Layout Spec (JSON): edit scope, minimum track widths and differential pairs")
     for f in dataclasses.fields(Limits):
         p.add_argument("--" + f.name.replace("_", "-"), type=f.type, default=f.default)
     a = p.parse_args()
+    if a.policy == "model":
+        if not a.model:
+            p.error("--policy model needs --model")
+        policy = Model(a.model, a.seed, a.images, a.reasoning, a.url)
+    else:
+        policy = policies.POLICIES[a.policy](a.seed)
     limits = Limits(**{f.name: getattr(a, f.name) for f in dataclasses.fields(Limits)})
-    print(json.dumps(Harness(a.project, a.run, limits, Spec.load(a.spec) if a.spec else None).run(policies.POLICIES[a.policy](a.seed)), indent=1))
+    print(json.dumps(Harness(a.project, a.run, limits, Spec.load(a.spec) if a.spec else None).run(policy), indent=1))
 
 
 if __name__ == "__main__":
