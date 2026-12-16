@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>PCB agent viewer</title>
+<style>
+:root{color-scheme:dark;--bg:#16181c;--panel:#1f2227;--line:#343941;--ink:#e9ebee;--soft:#a3abb6;--good:#5fe08c;--bad:#ff8a7a;--old:#ffe14d;--pick:#8ec5ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;height:100vh;display:grid;grid-template:auto 1fr/300px 1fr}
+header{grid-column:1/-1;display:flex;gap:10px 16px;align-items:center;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}h2{font-size:20px;line-height:1.25;margin:0}h3{font-size:15px;margin:0 0 6px}p{margin:0}
+select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px;max-width:100%}
+button{cursor:pointer}button:hover{border-color:var(--soft)}:focus-visible{outline:2px solid var(--pick);outline-offset:1px}
+#run{flex:0 1 560px}#live{color:var(--good)}
+#steps{overflow:auto;border-right:1px solid var(--line);padding:8px;margin:0;list-style:none}
+#steps button{display:block;width:100%;text-align:left;background:none;border-color:transparent;padding:8px 10px;margin-bottom:2px}
+#steps button:hover{background:var(--panel)}#steps [aria-current=true]{background:var(--panel);border-color:var(--pick)}
+#steps b{display:flex;justify-content:space-between;gap:8px}#steps b span+span{flex:none}#steps small{display:block;color:var(--soft);font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.best{color:var(--good)}.reverted_to_best{color:var(--bad)}.working{color:var(--pick)}.quiet{color:var(--soft);font-weight:500}
+main{overflow:auto;padding:14px 16px 32px}
+.row{display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center}.soft{color:var(--soft)}
+.boards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 6px}
+figure{margin:0}figcaption{padding:0 2px 4px;font-weight:600}
+canvas{display:block;width:100%;height:min(52vh,620px);background:#0c0e12;border:1px solid var(--line);border-radius:6px;cursor:grab;touch-action:none}
+.key{font-size:13px;color:var(--soft);gap:4px 14px}.key i{display:inline-block;width:18px;height:6px;border-radius:3px;margin-right:5px;vertical-align:middle}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:18px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:4px 8px;border-bottom:1px solid var(--line);font-weight:400}
+th{color:var(--soft);font-size:13px}td:first-child,th:first-child{text-align:left;padding-left:0;overflow-wrap:anywhere}
+#nets tr[data-net]{cursor:pointer}#nets tr[data-net]:hover,#nets tr.on{background:var(--panel)}
+#edits{margin:0;padding-left:20px}#edits li{margin-bottom:10px}#edits small{display:block;color:var(--soft);font-size:13px}
+#score{margin:12px 0 0}#score td{white-space:nowrap}.bar{display:inline-block;height:9px;border-radius:2px;background:var(--soft);vertical-align:middle;margin-left:8px}
+.scroll{overflow-x:auto}#faults{margin:0;padding-left:20px;font-size:14px}#faults li{cursor:pointer;margin-bottom:4px}
+@media(max-width:1000px){body{display:block;height:auto}#steps{max-height:230px;border:0;border-bottom:1px solid var(--line)}.two{grid-template-columns:1fr}}
+@media(max-width:700px){.boards{grid-template-columns:1fr}}
+</style>
+<header><h1>PCB agent viewer</h1><select id="run" aria-label="Run"></select><span id="live"></span><span id="goal" class="soft"></span></header>
+<ol id="steps"></ol>
+<main>
+  <h2 id="title">Loading…</h2><p id="why" class="soft"></p>
+  <div class="scroll"><table id="score"></table></div>
+  <div class="row" style="margin-top:14px">
+    <label>Compare with <select id="base"><option value="before">the board before this step</option><option value="start">the starting board</option><option value="designer">the designer's board</option></select></label>
+    <button id="zChange">Zoom to changes</button><button id="zBlock">Show the block</button><button id="zAll">Show the whole board</button><span id="hover" class="soft"></span>
+  </div>
+  <div class="boards"><figure><figcaption id="capA"></figcaption><canvas id="A"></canvas></figure><figure><figcaption id="capB"></figcaption><canvas id="B"></canvas></figure></div>
+  <div class="row key"><span><i style="background:#e0554f"></i>front copper</span><span><i style="background:#4b8ff0"></i>back copper</span><span><i style="background:#d08a3c"></i>inner copper</span><span><i style="background:var(--old)"></i>removed or moved away</span><span><i style="background:var(--good)"></i>new</span><span><i style="background:#ff4fd8"></i>open connection or DRC error</span><span>Faint: nets the agent may not touch. Ground pours aren't drawn. Scroll to zoom, drag to move, click a trace to follow its net, ← → to change step.</span></div>
+  <div class="two"><section><h3>What the agent did</h3><ol id="edits"></ol><h3 style="margin-top:18px">What is still wrong</h3><ul id="faults"></ul></section>
+  <section><h3>Nets in the block</h3><div class="scroll"><table id="nets"></table></div></section></div>
+</main>
+<script>{
+const $=id=>document.getElementById(id), el=(t,txt,c)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(c)e.className=c;return e}
+const get=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const q=o=>'?'+new URLSearchParams(o), name=n=>n.replaceAll('{slash}','/'), mm=v=>v.toFixed(1)
+const SAY={best:['New best','The score is better than anything before, so this board became the best one.'],kept:['Not better, kept','The score did not beat the best board. The agent may continue from here; after three such steps in a row it goes back.'],
+ reverted_to_best:['Not better, undone','The third step in a row without a new best, so the agent went back to the best board. This shows what was thrown away.'],
+ no_change:['Nothing changed','No edit changed the board.'],working:['In progress','The agent is working on this step now. It has not been scored yet.'],
+ escalate:['Out of ideas','The agent stopped because it had nothing left to try.'],abandon:['Given up','The agent withdrew this step.'],time:['Time ran out','The run ended during this step.']}
+let list=[],run=null,at=0,A=null,B=null,diff=null,pick=null,view=null,bad={A:[],B:[]},turn=0
+const cache=new Map()
+const board=(snap,v='')=>{const k=run.run+snap+v;if(!cache.has(k)){if(cache.size>40)cache.clear();const p=get('/board'+q({run:run.run,snap}));cache.set(k,p);p.catch(()=>cache.delete(k))}return cache.get(k)}
+const step=()=>at?run.steps[at-1]:{verdict:'all',before:'0001',after:run.best_snap,edits:[],score:run.best,problems:[],rules:[]}
+const mine=()=>{const s=run.scope.allowed_nets,z=new Set(B.zones);return Object.keys(B.nets).filter(n=>s?s.includes(n):!z.has(n))}
+const cost=(b,nets)=>nets.reduce((t,n)=>t+(b.nets[n]?b.nets[n].length+7.5*b.nets[n].vias:0),0)
+
+function compare(a,b){   // returns the copper that only one board has; a track that was merely cut into pieces does not count
+  const by=s=>{const m={};for(const t of s)(m[t.net]??=[]).push(t);return m}
+  const near=(x,y,t)=>{if(t.p.length===2)return Math.hypot(x-t.p[0],y-t.p[1])<.02;for(let i=0;i+3<t.p.length;i+=2){const[ax,ay,bx,by]=t.p.slice(i,i+4),dx=bx-ax,dy=by-ay,d=dx*dx+dy*dy,k=d?Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/d)):0;if(Math.hypot(x-ax-k*dx,y-ay-k*dy)<.02)return true}return false}
+  const only=(one,two)=>{const m=by(two);return new Set(one.filter(t=>{const o=(m[t.net]||[]).filter(u=>u.layer===t.layer&&Math.abs(u.w-t.w)<.001),p=t.p,n=p.length
+    return ![[p[0],p[1]],[p[n-2],p[n-1]],[(p[0]+p[n-2])/2,(p[1]+p[n-1])/2]].every(([x,y],i)=>i==2&&n>4||o.some(u=>near(x,y,u)))}))}
+  const moved=Object.keys(b.parts).filter(r=>a.parts[r]&&(Math.hypot(a.parts[r].at[0]-b.parts[r].at[0],a.parts[r].at[1]-b.parts[r].at[1])>.01||a.parts[r].at[2]!==b.parts[r].at[2]))
+  return{A:new Set([...only(a.tracks,b.tracks),...only(a.vias,b.vias)]),B:new Set([...only(b.tracks,a.tracks),...only(b.vias,a.vias)]),moved}
+}
+function box(list,grow){let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const p of list)for(let i=0;i<p.length;i+=2){x0=Math.min(x0,p[i]);x1=Math.max(x1,p[i]);y0=Math.min(y0,p[i+1]);y1=Math.max(y1,p[i+1])}return x1<x0?null:[x0-grow,y0-grow,x1+grow,y1+grow]}
+const changed=()=>box([...[...diff.A,...diff.B].map(t=>t.p),...diff.moved.flatMap(r=>[A.parts[r].box,B.parts[r].box])],1.5)
+const whole=()=>box(B.outline.length?B.outline:B.pads.map(p=>p.p),2), block=()=>run.scope.allowed_bbox||whole()
+const inner=['#d08a3c','#a8835a','#b5aca0'],paint=l=>l==='F.Cu'?'#e0554f':l==='B.Cu'?'#4b8ff0':inner[(parseInt(l.slice(2))||0)%3]
+
+function scale(c){const w=c.clientWidth,h=c.clientHeight,k=Math.min(w/(view[2]-view[0]),h/(view[3]-view[1]));return{k,x:w/2-k*(view[0]+view[2])/2,y:h/2-k*(view[1]+view[3])/2}}
+function draw(id){
+  const c=$(id),b=id==='A'?A:B;if(!b||!view)return
+  const d=devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*d;c.height=h*d
+  const g=c.getContext('2d'),{k,x,y}=scale(c);g.setTransform(d*k,0,0,d*k,d*x,d*y);g.lineCap=g.lineJoin='round'
+  const own=new Set(mine()),hot=id==='A'?'#ffe14d':'#5fe08c',px=1/k
+  const path=p=>{g.beginPath();g.moveTo(p[0],p[1]);for(let i=2;i<p.length;i+=2)g.lineTo(p[i],p[i+1])}
+  const alpha=n=>pick?(n===pick?1:.12):own.has(n)?.95:.2
+  const ring=b.outline;g.strokeStyle='#c8ccd2';g.lineWidth=1.5*px;for(const p of ring){path(p);g.stroke()}
+  for(const t of diff[id]){if(t.layer===undefined&&t.p.length===2){g.fillStyle=hot;g.beginPath();g.arc(t.p[0],t.p[1],t.w/2+3*px,0,7);g.fill()}else{g.strokeStyle=hot;g.lineWidth=t.w+6*px;path(t.p);g.stroke()}}
+  const order=l=>l==='F.Cu'?2:l==='B.Cu'?0:1
+  for(const t of [...b.tracks].sort((m,n)=>order(m.layer)-order(n.layer))){g.globalAlpha=alpha(t.net);g.strokeStyle=paint(t.layer);g.lineWidth=Math.max(t.w,px);path(t.p);g.stroke()}
+  for(const p of b.pads){g.globalAlpha=pick?(p.net===pick?1:.2):own.has(p.net)?.95:.35;g.fillStyle=p.front&&p.back?'#b9a15c':p.front?'#b5625c':'#5878b0';path(p.p);g.closePath();g.fill()}
+  for(const v of b.vias){g.globalAlpha=alpha(v.net);g.fillStyle='#d9dce1';g.beginPath();g.arc(v.p[0],v.p[1],v.w/2,0,7);g.fill();g.fillStyle='#0c0e12';g.beginPath();g.arc(v.p[0],v.p[1],v.w/4,0,7);g.fill()}
+  g.globalAlpha=1
+  const may=new Set(run.scope.allowed_refs||[]),moved=new Set(diff.moved)
+  g.textAlign='center';g.textBaseline='middle'
+  for(const[r,p]of Object.entries(b.parts)){const m=moved.has(r),size=Math.hypot(p.box[0]-p.box[4],p.box[1]-p.box[5])*k
+    g.strokeStyle=m?hot:may.has(r)?'#dfe3e8':'#59606b';g.lineWidth=(m?2.5:1)*px;path(p.box);g.closePath();g.stroke()
+    if(m||(may.has(r)&&size>14)||size>60){g.font=`600 ${12*px}px system-ui`;const tx=p.at[0],ty=m||size<40?Math.min(p.box[1],p.box[3],p.box[5],p.box[7])-9*px:p.at[1];g.lineWidth=3*px;g.strokeStyle='#0c0e12';g.strokeText(r,tx,ty);g.fillStyle=m?hot:'#e9ebee';g.fillText(r,tx,ty)}}
+  if(id==='B')for(const r of diff.moved){const s=A.parts[r].at,e=B.parts[r].at,a=Math.atan2(e[1]-s[1],e[0]-s[0]);if(Math.hypot(e[0]-s[0],e[1]-s[1])*k<8)continue
+    g.strokeStyle=g.fillStyle=hot;g.lineWidth=1.5*px;g.setLineDash([4*px,4*px]);g.beginPath();g.moveTo(s[0],s[1]);g.lineTo(e[0],e[1]);g.stroke();g.setLineDash([])
+    g.beginPath();g.moveTo(e[0],e[1]);g.lineTo(e[0]-9*px*Math.cos(a-.4),e[1]-9*px*Math.sin(a-.4));g.lineTo(e[0]-9*px*Math.cos(a+.4),e[1]-9*px*Math.sin(a+.4));g.fill()}
+  g.strokeStyle='#ff4fd8';g.lineWidth=2*px;for(const f of bad[id]){for(const p of f.p){g.beginPath();g.arc(p[0],p[1],7*px,0,7);g.stroke()}if(f.kind==='open'&&f.p.length>1){g.setLineDash([5*px,4*px]);path(f.p.flat());g.stroke();g.setLineDash([])}}
+}
+const paintAll=()=>{draw('A');draw('B')}
+
+const words=(s,t)=>{const N=['open connection','DRC error','broken rule'];for(let i=0;i<3;i++)if(s[i]!==t[i]){const n=Math.abs(s[i]-t[i]);return[t[i]<s[i],`${n} ${t[i]<s[i]?'fewer':'more'} ${N[i]}${n>1?'s':''}`]}
+  const d=t[3]-s[3];return Math.abs(d)<.05?[null,'the same score']:[d<0,`${mm(Math.abs(d))} mm ${d<0?'less':'more'} trace cost`]}
+function texts(){
+  const s=step(),old=at?(run.steps.slice(0,at-1).reverse().find(x=>x.after===s.before&&x.score)?.score||run.start):run.start
+  if(at){$('title').textContent=`Step ${s.n}: ${SAY[s.verdict]?.[0]||s.verdict}`;$('why').textContent=(s.score?`Against the board before it: ${words(old,s.score)[1]}. `:'')+(SAY[s.verdict]?.[1]||'')}
+  else{const[better,w]=words(run.start,run.best),tried=run.steps.filter(x=>x.verdict!=='working').length,n=run.steps.filter(x=>x.verdict==='best').length
+    $('title').textContent=better?`Result: better, with ${w}`:'Result: no improvement';$('why').textContent=`${tried} steps, ${n} of them a new best.${run.best[0]?` The board is not finished: ${run.best[0]} connection${run.best[0]>1?'s are':' is'} still open.`:''}`}
+  const base=$('base').value,nets=mine(),rows=[['Starting board',run.start,START],base==='before'&&at?['Before this step',old,A]:null,[!at?'Best board':s.after==='work'?'Right now':'After this step',s.score,B],DESIGN?["Designer's board",null,DESIGN]:null].filter(Boolean)
+  const top=Math.max(...rows.map(r=>cost(r[2],nets)),1),T=$('score');T.replaceChildren();const hd=T.insertRow();for(const t of['','Open connections','DRC errors','Broken rules','Trace cost of this block'])hd.append(el('th',t))
+  for(const[n,sc,b]of rows){const r=T.insertRow();r.append(el('td',n));for(let i=0;i<3;i++)r.append(el('td',sc?sc[i]:'–'));const c=cost(b,nets),td=el('td',mm(c)+' mm'),bar=el('span','','bar');bar.style.width=120*c/top+'px';if(b===B)bar.style.background='var(--good)';const pad=el('span','','');pad.style.cssText=`display:inline-block;width:${120-120*c/top}px`;td.append(bar,pad);r.append(td)}
+  const note=T.insertRow().insertCell();note.colSpan=5;note.className='soft';note.style.cssText='text-align:left;border:0;white-space:normal;font-size:13px';note.textContent='Trace cost is millimetres of track plus 7.5 per via, and lower is better. Compare it only between boards with the same number of open connections: a missing trace makes the cost look lower. '+(DESIGN?"The designer's board is a yardstick, not a target.":'')
+  const E=$('edits');E.replaceChildren();if(!at)E.append(el('li','Pick a step on the left to see its edits.'));else if(!s.edits.length)E.append(el('li',s.verdict==='working'?'Thinking about the first edit…':'No edits.'))
+  for(const e of s.edits){const li=el('li',e.title);if(e.state==='refused')li.append(el('small','Refused: '+e.detail));else if(e.detail)li.append(el('small',e.detail))
+    for(const n of e.nets){const f=(v,u)=>v[0]===v[1]?`${v[1]}${u}`:`${v[0]} → ${v[1]}${u}`;li.append(el('small',`${name(n.net)}: ${n.length[1]===0&&n.length[0]>0?'tracks removed':f(n.length,' mm')+', '+f(n.vias,' vias')}`))}
+    if(e.note)li.append(el('small','The model said: '+e.note));E.append(li)}
+  const N=$('nets');N.replaceChildren();const h=N.insertRow();for(const t of['Net','Straight line','Left board','Right board','Change'])h.append(el('th',t))
+  const val=(b,n)=>b.nets[n]?b.nets[n].length+7.5*b.nets[n].vias:0,show=(b,n)=>b.nets[n]&&(b.nets[n].length||b.nets[n].vias)?`${mm(b.nets[n].length)} mm, ${b.nets[n].vias} via${b.nets[n].vias===1?'':'s'}`:'no tracks'
+  for(const n of nets.sort((a,b)=>Math.abs(val(B,b)-val(A,b))-Math.abs(val(B,a)-val(A,a))||val(B,b)-val(B,a))){const r=N.insertRow(),d=val(B,n)-val(A,n);r.dataset.net=n;r.tabIndex=0;r.className=n===pick?'on':''
+    r.append(el('td',name(n)),el('td',mm(B.nets[n].ideal)+' mm'),el('td',show(A,n)),el('td',show(B,n)));const missing=show(A,n)==='no tracks'||show(B,n)==='no tracks';r.append(el('td',Math.abs(d)<.05?'–':(d>0?'+':'−')+mm(Math.abs(d)),Math.abs(d)<.05||missing?'soft':d<0?'best':'reverted_to_best'))
+    r.onclick=()=>choose(n);r.onkeydown=e=>{if(e.key==='Enter')choose(n)}}
+}
+function choose(n){pick=pick===n?null:n;for(const r of $('nets').rows)r.classList.toggle('on',r.dataset.net===pick&&!!pick);paintAll()}
+async function faults(my,a,b){
+  const F=$('faults'),s=step(),plainList=m=>{F.replaceChildren(...[...s.problems,...s.rules].map(t=>el('li',name(t))));if(m)F.append(el('li',m,'soft'))}
+  bad={A:[],B:[]};F.replaceChildren(el('li','KiCad is checking both boards…','soft'))
+  if(b==='work')return plainList('Not checked yet.')
+  await new Promise(r=>setTimeout(r,500));if(my!==turn)return   // don't queue KiCad checks while someone steps through
+  try{const[x,y]=await Promise.all([a,b].map(snap=>get('/drc'+q({run:run.run,snap}))));if(my!==turn)return
+    if(x.busy||y.busy)return plainList('Exact positions appear once no run is going, so that KiCad does not slow it down.')
+    bad={A:x,B:y};const key=f=>f.type+f.text,was=new Set(x.map(key));F.replaceChildren()
+    for(const f of [...y].sort((m,n)=>(m.kind==='error')-(n.kind==='error')||was.has(key(m))-was.has(key(n)))){const li=el('li',`${f.kind==='open'?'Open':'Error'}${was.has(key(f))?' (also on the left board)':' (new)'}: ${f.kind==='open'?'':f.type.replaceAll('_',' ')+', '}${f.text}`);li.onclick=()=>{view=box(f.p,2.5)||view;paintAll()};F.append(li)}
+    for(const t of s.rules)F.append(el('li','Broken rule: '+name(t)));if(!F.children.length)F.append(el('li','Nothing: no open connections and no DRC errors.'));paintAll()
+  }catch(e){if(my===turn)plainList('KiCad could not check this board: '+e.message)}
+}
+let START=null,DESIGN=null
+async function show(keep){
+  const my=++turn,s=step(),base=$('base').value,a=base==='designer'?'designer':base==='start'||!at?'0001':s.before,v=s.after==='work'?s.edits.length:''
+  for(const b of $('steps').querySelectorAll('button'))b.setAttribute('aria-current',+b.dataset.i===at)
+  try{const[x,y,z,d]=await Promise.all([board(a),board(s.after,v),board('0001'),run.designer?board('designer'):null]);if(my!==turn)return
+    A=x;B=y;START=z;DESIGN=d;diff=compare(A,B);if(base==='designer')diff={A:new Set,B:new Set,moved:[]}
+    if(!keep||!view)view=block();$('zChange').disabled=!changed()
+    $('capA').textContent=a==='designer'?"Designer's board":a==='0001'&&(base==='start'||!at)?'Starting board':'Before this step';$('capB').textContent=!at?'Best board':s.after==='work'?'Right now':'After this step'
+    texts();bad={A:[],B:[]};paintAll();faults(my,a,s.after)
+  }catch(e){if(my===turn){$('title').textContent='This board could not be read';$('why').textContent=e.message}}
+}
+function side(){const S=$('steps');S.replaceChildren()
+  const add=(i,t,c,sc,sub)=>{const b=el('button'),top=el('b');top.append(el('span',t,c),el('span',sc,'soft'));b.append(top,el('small',sub));b.dataset.i=i;b.onclick=()=>{at=i;show(true)};const li=el('li');li.append(b);S.append(li)}
+  add(0,run.finished?'Overall result':'Result so far','',`${run.start[0]} → ${run.best[0]} open`,`Start against best: cost ${mm(run.start[3])} → ${mm(run.best[3])}`)
+  run.steps.forEach((s,i)=>add(i+1,`${s.n}. ${SAY[s.verdict]?.[0]||s.verdict}`,['best','reverted_to_best','working'].includes(s.verdict)?s.verdict:'quiet',s.score?`${s.score[0]} open, ${mm(s.score[3])}`:'',s.edits.map(e=>e.title).join('; ')||'no edits'))}
+async function open(id,keep){
+  const r=await get('/run'+q({run:id})),same=run&&run.run===id,last=same&&at===run.steps.length&&at>0,was=same?run.steps.length+':'+(run.steps.at(-1)?.edits.length??''):'';run=r
+  if(!same){at=r.live?r.steps.length:0;pick=null;view=null;$('base').value='before';location.hash=encodeURIComponent(id)}else if(last)at=r.steps.length
+  $('base').options[2].hidden=!r.designer;$('run').value=id;$('goal').textContent=r.goal;$('live').textContent=r.live?'● Running now':r.finished?'':'Stopped early'
+  if(same&&was===r.steps.length+':'+(r.steps.at(-1)?.edits.length??''))return
+  side();if(!same||last||!at)await show(same);else for(const b of $('steps').querySelectorAll('button'))b.setAttribute('aria-current',+b.dataset.i===at)
+}
+function fill(){const sel=$('run'),by=Map.groupBy(list,r=>r.run.includes('obsolete')?'Old runs':r.task),old=sel.value;sel.replaceChildren()
+  for(const[t,rows]of[...by].sort((a,b)=>(a[0]==='Old runs')-(b[0]==='Old runs'))){const g=el('optgroup');g.label=t;for(const r of rows){const o=el('option',`${t==='Old runs'?r.task+', ':''}${r.label}: ${r.start[0]} → ${r.best[0]} open, cost ${mm(r.start[3])} → ${mm(r.best[3])}${r.live?' (running)':''}`);o.value=r.run;g.append(o)}sel.append(g)}if(old)sel.value=old}
+async function poll(){try{const n=await get('/runs');if(JSON.stringify(n)!==JSON.stringify(list)){list=n;fill()}if(run&&!run.finished&&list.find(r=>r.run===run.run)?.live!==undefined)await open(run.run)}catch{}setTimeout(poll,3000)}
+
+$('run').onchange=e=>open(e.target.value);$('base').onchange=()=>show(true)
+$('zChange').onclick=()=>{view=changed()||view;paintAll()};$('zBlock').onclick=()=>{view=block();paintAll()};$('zAll').onclick=()=>{view=whole();paintAll()}
+addEventListener('keydown',e=>{if(/SELECT|INPUT/.test(e.target.tagName)||!run)return;const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d&&at+d>=0&&at+d<=run.steps.length){at+=d;show(true);$('steps').children[at].scrollIntoView({block:'nearest'})}})
+for(const id of['A','B']){const c=$(id);let drag=null
+  const mmAt=e=>{const r=c.getBoundingClientRect(),s=scale(c);return[(e.clientX-r.left-s.x)/s.k,(e.clientY-r.top-s.y)/s.k,s.k]}
+  const hit=e=>{const[x,y,k]=mmAt(e),b=id==='A'?A:B,r=4/k;let best=null,d=r;for(const p of b.pads){const q=p.p,xs=[q[0],q[2],q[4],q[6]],ys=[q[1],q[3],q[5],q[7]];if(x>=Math.min(...xs)&&x<=Math.max(...xs)&&y>=Math.min(...ys)&&y<=Math.max(...ys))return{net:p.net,what:p.name}}
+    for(const t of[...b.vias,...b.tracks]){const p=t.p;for(let i=0;i===0||i+3<p.length;i+=2){const[ax,ay,bx=ax,by=ay]=p.slice(i,i+4),dx=bx-ax,dy=by-ay,l=dx*dx+dy*dy,u=l?Math.max(0,Math.min(1,((x-ax)*dx+(y-ay)*dy)/l)):0,v=Math.hypot(x-ax-u*dx,y-ay-u*dy)-t.w/2;if(v<d){d=v;best={net:t.net,what:t.layer||'via'}}}}return best}
+  c.onwheel=e=>{if(!view)return;e.preventDefault();const[x,y]=mmAt(e),f=Math.exp(Math.max(-50,Math.min(50,e.deltaY))*.004);view=[x+(view[0]-x)*f,y+(view[1]-y)*f,x+(view[2]-x)*f,y+(view[3]-y)*f];paintAll()}
+  c.onpointerdown=e=>{if(!view)return;drag={x:e.clientX,y:e.clientY,v:[...view],k:scale(c).k,far:false};c.setPointerCapture(e.pointerId)}
+  c.onpointermove=e=>{if(!view)return;if(drag){const dx=(e.clientX-drag.x)/drag.k,dy=(e.clientY-drag.y)/drag.k;if(Math.hypot(dx,dy)*drag.k>4)drag.far=true;if(drag.far){view=[drag.v[0]-dx,drag.v[1]-dy,drag.v[2]-dx,drag.v[3]-dy];paintAll()}return}const h=hit(e);$('hover').textContent=h?`${h.what}${h.net?', net '+name(h.net):', no net'}`:''}
+  c.onpointerup=e=>{const d=drag;drag=null;if(d&&!d.far)choose(hit(e)?.net||pick)}
+}
+new ResizeObserver(paintAll).observe($('A'))
+get('/runs').then(r=>{list=r;fill();const want=decodeURIComponent(location.hash.slice(1));if(!r.length){$('title').textContent='No runs yet';return}return open(r.find(x=>x.run===want)?.run||(r.find(x=>x.live)||r[0]).run)}).finally(()=>setTimeout(poll,3000))
+}</script>
+</html>

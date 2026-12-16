@@ -438,6 +438,8 @@ The harness is in `pcb_agent/`. Run it with:
 
 Each run folder holds `log.jsonl`, every snapshot as an openable KiCad project, and the result in `best/`. The source project is never modified.
 
+**To see what a run did**, start the viewer with `.venv/bin/python -m pcb_agent.view` and open http://127.0.0.1:8765. It shows the board before and after every step, what the agent did, the nets and the remaining faults. It works on old runs, follows one that is still going, and never writes to a run folder.
+
 **Acceptance checks** (`scripts/m1_check.py` on `vl53l9cx`)
 
 | Check | Result |

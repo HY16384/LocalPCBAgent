@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pcb_agent import evaluate, loop, model, policies
+from pcb_agent import evaluate, loop, model, policies, view
 from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
@@ -320,6 +320,18 @@ class Fast(unittest.TestCase):
                 mock.patch.object(Tools, "call", lambda *a: calls.append(a[1]) or {"changed": True, "maybe_open": ["SIG"]}):
             loop.Harness(self.src, self.dir / "run2", loop.Limits(max_edits=1, transactions=1)).run(Move())
         self.assertEqual(calls, ["place_at"])   # SIG still has its tracks
+
+    def test_viewer_steps(self):
+        """Each step points at its own board, also when it was undone, and the next one starts from the board the loop went back to."""
+        edit = dict(type="edit", tool="place_near", args={"ref": "R1", "pad": "U1.2", "route": False}, result={"ok": True, "changed": True, "nets": {"A{slash}B": {"length_mm": [3, 0], "vias": [1, 0]}}})
+        tx = lambda n, verdict, snap: dict(type="transaction", n=n, verdict=verdict, score=(0, 0, 0, 9), best=(0, 0, 0, 8), snapshot=snap)
+        log = [dict(type="start", score=(0, 0, 0, 10)), edit, tx(1, "best", "0002"), tx(2, "kept", "0003"), tx(3, "no_change", "0003"), tx(4, "reverted_to_best", "0002"), tx(5, "kept", "0005"), edit]
+        self.assertEqual([(s["verdict"], s["before"], s["after"]) for s in view.steps(log)],
+                         [("best", "0001", "0002"), ("kept", "0002", "0003"), ("no_change", "0003", "0003"), ("reverted_to_best", "0003", "0004"), ("kept", "0002", "0005"), ("working", "0005", "work")])
+        self.assertEqual(view.say(edit)["title"], "Move R1 next to U1.2, routing later")
+        self.assertEqual(view.say({**edit, "result": {"ok": False, "reason": "no room"}})["state"], "refused")
+        for run, snap in (("../..", "0001"), ("nope", "0001")):
+            self.assertRaises(KeyError, view.folder, run, snap)
 
     def test_useless_edit_is_remembered_among_others(self):
         empty, calls = {"violations": [], "unconnected_items": []}, []

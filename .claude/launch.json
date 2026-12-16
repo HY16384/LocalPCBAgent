@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "viewer", "runtimeExecutable": ".venv/bin/python", "runtimeArgs": ["-m", "pcb_agent.view"], "port": 8765 }
+  ]
+}
