@@ -14,7 +14,7 @@ from .evaluate import cut_off, drc, errors, open_nets, problems, score, split_po
 from .model import Model
 from .project import Snapshots, copy_project, fingerprint
 from .spec import Spec
-from .tools import Rejected, Tools
+from .tools import RAIL_PADS, Rejected, Tools
 
 
 @dataclasses.dataclass
@@ -180,23 +180,40 @@ class Harness:
 
     def finish_moves(self, n, spent):
         """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first.
+        If a shared rail lifted by those moves was routed earlier in the transaction and blocks them, retry with the rail last.
         False if a net stays without tracks."""
         b = self.tools.board
         moves = [r for r in self.results if r["ok"] and r["args"].get("route") is False]
         left = {net for r in moves for net in r["maybe_open"] if net not in b.zone_nets and not b.length(net)}
         if not left:
             return True
-        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net))}
-        self.tools.ms.clear()
-        began = time.monotonic()
-        try:
-            result = {"ok": True, **self.tools.call("reroute_nets", args)}
-        except Rejected as e:
-            result = {"ok": False, "reason": str(e)}
-        self.results[-1]["then_routed"] = result.get("nets", result)
-        spent += self.tools.ms
-        self.log(type="finish_moves", transaction=n, tool="reroute_nets", args=args, result=result, total_ms=round((time.monotonic() - began) * 1000), **self.tools.ms)
-        return result["ok"] and all(self.tools.board.length(net) for net in left)
+
+        def attempt(nets):
+            args = {"nets": nets}
+            self.tools.ms.clear()
+            began = time.monotonic()
+            try:
+                res = {"ok": True, **self.tools.call("reroute_nets", args)}
+            except Rejected as e:
+                res = {"ok": False, "reason": str(e)}
+            self.results[-1]["then_routed"] = res.get("nets", res)
+            spent.update(self.tools.ms)
+            self.log(type="finish_moves", transaction=n, tool="reroute_nets", args=args, result=res,
+                     total_ms=round((time.monotonic() - began) * 1000), **self.tools.ms)
+            return res
+
+        ordered = sorted(left, key=lambda net: (len(b.pads[net]), net))
+        result = attempt(ordered)
+        if result["ok"] and all(self.tools.board.length(net) for net in left):
+            return True
+        rails = {net for r in moves for net in r["maybe_open"]
+                 if net not in left and net not in b.zone_nets and len(b.pads[net]) > RAIL_PADS
+                 and self.tools.scope.can_route(net) and self.tools.board.length(net)}
+        if not rails:
+            return False
+        retry = ordered + sorted(rails, key=lambda net: (len(b.pads[net]), net))
+        result = attempt(retry)
+        return result["ok"] and all(self.tools.board.length(net) for net in left | rails)
 
     def finish(self, stop, done, start):
         """Export the best board with its zones refilled, then check that it still scores the same."""

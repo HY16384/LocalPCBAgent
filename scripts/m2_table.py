@@ -17,7 +17,7 @@ for task in sorted(p.name for p in (ROOT / "runs/m2/tasks").iterdir()):
             b = Board(board_file(runs / label / task / "best"))
             cost = sum(b.length(n) + VIA_COST_MM * b.vias(n) for n in ref["nets"])
             last = max((r["elapsed_s"] for r in log if r.get("verdict") == "best"), default=0)
-            moves = [r["result"]["ok"] for r in log if r["type"] == "edit" and r["tool"] in ("place_near", "place_at", "move_component", "rotate_component")]
+            moves = [r["result"]["ok"] for r in log if r["type"] == "edit" and r["tool"] in ("place_near", "place_at", "place_group", "move_component", "rotate_component")]
             done, steps = 0, [(0, end["start"])]   # (edits so far, best score so far)
             for t in (r for r in log if r["type"] == "transaction"):
                 done += t["edits"]

@@ -40,7 +40,7 @@ SIDES = {"N": (0, -1), "S": (0, 1), "E": (1, 0), "W": (-1, 0)}
 _NUM, _STR = {"type": "number"}, {"type": "string"}
 _ANGLE = {**_NUM, "description": "Final angle in deg."}
 _SIDE = {**_STR, "description": "Preferred pad side: N, S, E, or W."}
-_ROUTE = {"type": "boolean", "description": "true (default): route now; false: defer routing until next routed edit/submit."}
+_ROUTE = {"type": "boolean", "description": "true (default, preferred): route moved parts now; false: only when chaining separate moves before routing."}
 _VIA = {**_NUM, "description": "Via cost in mm (0-1000, default 7.5)."}
 _LAYERS = {"type": "object", "additionalProperties": _NUM, "description": "Cost multiplier per layer; -1 forbids."}
 _AVOID = {**_STR, "description": "Layer to avoid, e.g. B.Cu."}
@@ -49,7 +49,7 @@ SCHEMAS = {
     "reroute_net": _schema("Reroute one signal net, or reconnect open zone pads.", ["net"], net=_STR,
                            via_cost=_VIA, layer_costs=_LAYERS, avoid_layer=_AVOID,
                            waypoints={"type": "array", "items": {"type": "array", "items": _NUM, "minItems": 2, "maxItems": 2}, "description": "Guide points [x, y] in mm."}),
-    "reroute_nets": _schema("Reroute nets in order as one edit; list target net before blockers.", ["nets"],
+    "reroute_nets": _schema("Reroute nets in order as one edit; list target net before blockers, shared rails last.", ["nets"],
                             nets={"type": "array", "items": _STR, "minItems": 1}, via_cost=_VIA, layer_costs=_LAYERS, avoid_layer=_AVOID),
     "rip_up_nets": _schema("Remove tracks of these signal nets.", ["nets"], nets={"type": "array", "items": _STR}),
     "place_near": _schema("Place part near a connected pad; auto-rotated unless angle given.", ["ref", "pad"], ref=_STR,
@@ -473,26 +473,31 @@ class Tools:
             untapped = [p for p in sorted(loose) if not self._tap(s, *p)]
             if route:
                 placed = s.board.text
-                incomplete = self._route(s, sorted(signal), "--via-cost", round(MOVE_VIA_COST * 10))
-                lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
-                if incomplete or lost:
-                    tried = s.board.text
-                    retry_nets = sorted((self._last_incomplete & signal) | {n for n in signal if self.board.length(n) > STUB_MM and not s.board.length(n)})
-                    done = False
-                    if 0 < len(retry_nets) < len(signal):
-                        s.write(s.board.without([c for c in s.board.copper if c.net in retry_nets and not c.locked]))
-                        fb_inc = self._route(s, retry_nets)
-                        fb_lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
-                        if (fb_lost, fb_inc) < (lost, incomplete):
-                            incomplete, done = fb_inc, True
-                    if not done:
-                        s.write(placed)
-                        fb_inc = self._route(s, sorted(signal))
-                        fb_lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
-                        if (fb_lost, fb_inc) < (lost, incomplete):
-                            incomplete = fb_inc
-                        else:
-                            s.write(tried)
+                try:
+                    incomplete = self._route(s, sorted(signal), "--via-cost", round(MOVE_VIA_COST * 10))
+                except Rejected:
+                    s.write(placed)
+                    incomplete = self._route(s, sorted(signal))
+                else:
+                    lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
+                    if incomplete or lost:
+                        tried = s.board.text
+                        retry_nets = sorted((self._last_incomplete & signal) | {n for n in signal if self.board.length(n) > STUB_MM and not s.board.length(n)})
+                        done = False
+                        if 0 < len(retry_nets) < len(signal):
+                            s.write(s.board.without([c for c in s.board.copper if c.net in retry_nets and not c.locked]))
+                            fb_inc = self._route(s, retry_nets)
+                            fb_lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
+                            if (fb_lost, fb_inc) < (lost, incomplete):
+                                incomplete, done = fb_inc, True
+                        if not done:
+                            s.write(placed)
+                            fb_inc = self._route(s, sorted(signal))
+                            fb_lost = sum(self.board.length(n) > STUB_MM and not s.board.length(n) for n in signal)
+                            if (fb_lost, fb_inc) < (lost, incomplete):
+                                incomplete = fb_inc
+                            else:
+                                s.write(tried)
             else:
                 incomplete = False
             # A zone pad left open gets its own via to the pour. KRT is not used for it, because it reworks the whole net, all over the board.

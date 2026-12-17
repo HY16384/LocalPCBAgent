@@ -939,5 +939,66 @@ class Fast(unittest.TestCase):
         with Image.open(out) as im:
             self.assertEqual(im.size, (640, 640))
 
+    def test_finish_moves_retries_with_blocking_rail_last(self):
+        """If finish_moves fails to reconnect a signal net after a shared rail from the same move was routed, it retries with the rail last."""
+        rail_board = "(kicad_pcb " + "\n".join([
+            '(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))',
+            part("U1", 0, "S1", "VCC"),
+            part("R1", 5, "S1", "VCC"),
+            *[part(f"U{i}", 20 + 5 * i, "VCC", f"X{i}") for i in range(2, 6)],
+            track("VCC", 1, 0, 6, 0),
+        ]) + ")"
+        (self.src / "b.kicad_pcb").write_text(rail_board)
+        empty, calls = {"violations": [], "unconnected_items": []}, []
+
+        class MoveAndRail:
+            name = "move_and_rail"
+
+            def act(self, obs):
+                if not obs["results"]:
+                    return "place_group", {"moves": [], "route": False}
+                return "submit", {}
+
+        def edit(tools, name, args):
+            calls.append((name, args.get("nets")))
+            if name == "place_group":
+                return {"changed": True, "maybe_open": ["VCC", "S1"]}
+            if args["nets"] == ["S1"]:
+                return {"changed": False}   # blocked by VCC
+            tools.pcb.write_text(tools.board.text[:-1] + track("S1", -1, 0, 4, 0) + ")")
+            tools.reload()
+            return {"changed": True, "nets": {"S1": {"length_mm": [0, 5]}, "VCC": {"length_mm": [5, 5]}}}
+
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
+            loop.Harness(self.src, self.dir / "run", loop.Limits(max_edits=2, transactions=1)).run(MoveAndRail())
+        self.assertEqual(calls, [("place_group", None), ("reroute_nets", ["S1"]), ("reroute_nets", ["S1", "VCC"])])
+        log = [json.loads(l) for l in (self.dir / "run" / "log.jsonl").read_text().splitlines()]
+        tx = next(r for r in log if r["type"] == "transaction")
+        self.assertNotEqual(tx["verdict"], "finish_failed")
+
+    def test_poses_falls_back_when_move_via_cost_rejects(self):
+        """If routing at MOVE_VIA_COST raises Rejected (e.g. uncoupled diff pair), _poses restores placed board and falls back to default routing."""
+        def fake_run(self_, s, script, *args):
+            ref, nx, ny = args[1], float(args[2]), float(args[3])
+            x0, y0, *_ = s.board.poses[ref]
+            s.write(s.board.text.replace(f'(at {x0:g} {y0:g}) (property "Reference" "{ref}")', f'(at {nx:g} {ny:g}) (property "Reference" "{ref}")'))
+
+        t, calls = Tools(self.src), []
+        def route_reject_high_via(_, s, nets, *opts):
+            calls.append((nets, opts))
+            if opts:
+                s.write(s.board.text[:-1] + track("SIG", 0, 0, 1, 0) + ")")
+                raise Rejected("could not route as a coupled pair")
+            s.write(s.board.text[:-1] + track("SIG", -1, 0, 12, 0) + ")")
+            return False
+
+        with mock.patch.object(Tools, "_run", fake_run), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}), \
+                mock.patch.object(Tools, "_route", route_reject_high_via):
+            res = t.call("place_at", {"ref": "C2", "x": 13, "y": 0})
+        self.assertEqual(calls, [(["SIG"], ("--via-cost", 200)), (["SIG"], ())])
+        self.assertEqual(res["maybe_open"], [])
+        self.assertEqual(round(t.board.length("SIG"), 1), 13.0)
+
 if __name__ == "__main__":
     unittest.main()

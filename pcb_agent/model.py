@@ -23,7 +23,8 @@ Routing cost = mm of track + 7.5 per via.
 Rules:
 - Fix open nets first, then high-excess nets (long detours or unneeded vias).
 - Far/wrong-side parts: move with place_near or place_at (accepts exact x, y from pad coordinates or grid). Use side="N"|"S"|"E"|"W" on place_near/place_group to stay out of a net's way.
-- Blockers/crossings: use reroute_nets with target net first and 1-2 blockers after (never (locked) nets), or place_group (2-6 parts) to swap/clear movable parts together, e.g. moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}].
+- Keep route=true (the default) on place_group/place_near — place_group already routes up to 6 moved parts together (signals first, rails last). Only use route=false to chain separate moves before routing.
+- Blockers/crossings: use reroute_nets with target net first, 1-2 blockers next, and shared rails last (never (locked) nets), or place_group (2-6 parts) to swap/clear movable parts together, e.g. moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}].
 - via_cost 30 avoids vias; avoid_layer keeps off a layer (useful when a track splits a pour).
 - Never repeat an edit that did not help: raise via_cost, co-route blockers, or move a part."""
 MODEL_TOOLS = ("place_near", "place_at", "place_group", "reroute_nets")   # these cover the others, and a model mixes up similar names
