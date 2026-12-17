@@ -853,3 +853,61 @@ No start adds a DRC error. Left out:
 - The first `power` block (bootstrap and GVDD capacitors): the designer locked copper on 79 of the board's 182 nets, including three of the block's, and the tools refuse to rip up locked copper. The block used has only unlocked nets.
 
 On `power` and `hat` one routing pass takes 1.5 to 2 minutes, so each policy gets only a few transactions there.
+
+---
+
+## 10. Layout Quality, Throughput Optimizations, and `q-*` Benchmark (2026-12-18)
+
+After `d7fadb3` and §9, four general layout-quality improvements and four throughput/speed optimizations were implemented on `master` in commit `54d070a` (`42` fast tests passing in `tests/test_fast.py`).
+
+### 10.1 What changed in `54d070a`
+
+**Layout quality improvements:**
+- **Outward decoupling-cap orientation & directional `side` (`pcb_agent/tools.py`, `pcb_agent/model.py`, `pcb_agent/view.py`):** `_near()` separates non-rail signal pins (`<= 4` pads) from zone pads so decoupling caps on a shared rail + `GND` orient their `GND` pad away from the target chip. Both `place_near` and `place_group` accept `side="N"|"S"|"E"|"W"` to bias `_free_spots()` onto a chosen side of the target pad.
+- **High-via move routing with targeted fallback (`pcb_agent/tools.py`):** `_poses()` routes with `MOVE_VIA_COST = 20` (`--via-cost 200`). If any routed net ends incomplete or lost, it tracks `_last_incomplete` from KRT's `report.json` and retries only that failed subset at default via cost before falling back to a full re-route.
+- **Pre-route pour-pad fanout (`pcb_agent/tools.py`):** In `_poses()`, `_tap()` runs immediately after placement (`_hits`) and **before** `_route()` so signal traces do not box decoupling pads in before their `GND` track/via fanout is placed (`placed = s.board.text` is captured after `_tap()` so fallback preserves taps; `_mend()` remains as fallback after routing).
+- **Radial landing orientation & 2-signal bridging (`pcb_agent/tools.py`):** For `0`/`1`-signal parts with unconstrained `angle`, `_radial_map()`, `_spot_turn()`, `_free_spots()`, `_order()`, and `_poses()` orient the part per cardinal landing sector relative to the target pad (signal in, rail/zone outward). For `>= 2`-signal bridging parts (`L1`, bootstrap caps, feedback dividers), `_near()` anchors at the midpoint between both signal targets, clamped within `2.5 mm` of the named pad.
+- **Via-polish ordering for `Scripted` (`pcb_agent/evaluate.py`, `pcb_agent/policies.py`):** `triage()` adds `"pads": len(b.pads[n])`. `Scripted.act()` still finishes open nets first, then polishes connected nets with vias sorted by `(pads > 4, ideal_mm / max(vias, 1), -vias, net)`, trying blocker co-routing before solo `via_cost=30` on non-rails (`<= 4` pads) and solo `via_cost=30` first on shared rails.
+- **Spatial cues & delta state (`pcb_agent/tools.py`, `pcb_agent/loop.py`, `pcb_agent/model.py`):** Added `Tools.corridor_parts()` (movable courtyards/pads within `0.3 mm` of a net's MST corridor) and `Tools.crossings()` (strict 2D segment intersections across movable parts' non-rail signal connections on overlapping copper layers). `Harness.observe()` and `model.state()` expose `movable parts in way`, `Crossing connections (swap parts with place_group)`, and `Far parts (>=2 mm from target)` (top 6). On transaction 2+, `Model` passes `prev_parts` so unchanged parts collapse to `Parts unchanged.` or `Parts moved/changed:` while keeping prior messages untouched for Ollama's KV prefix cache.
+
+**Throughput & inference speedups:**
+- **Skip redundant KRT audits (`pcb_agent/krt.py`):** `krt()` passes `--defer-audits` on `py_router/route.py` calls (not `route_diff.py`, which does not support that flag), skipping redundant final re-grade, pad-contact, and keep-out audits (~1.6–2.0 s saved per call).
+- **Batched `place_group` placement (`pcb_agent/tools.py`):** `_place_batch()` computes non-overlapping group spots in Python and executes all `set` operations in a single `place_pose.py` call (~1.1 s vs ~1.2 s per part), with `_place_seq()` fallback on rejection.
+- **Single-call non-rail + rail routing (`pcb_agent/tools.py`):** `_route()` merges same-`(width, neck)` non-rail and rail nets into one `route.py` call (non-rails ordered before rails with `--ordering original`), avoiding extra subprocess startup.
+- **In-process 640 px rendering & compacted text (`pcb_agent/render.py`, `pcb_agent/model.py`, `pcb_agent/tools.py`):** Default render size reduced from `896` to `640` (`render_to_png()`), called in-process from `Model._picture()` instead of spawning a Python subprocess; `PROMPT`, `SCHEMAS`, and `describe_net()` coordinate/blocker text compacted.
+
+### 10.2 Running Ollama with `scripts/ollama_fast.sh`
+
+For Apple Silicon Macs (~18 GB unified memory), `scripts/ollama_fast.sh` sets Flash Attention, `q8_0` KV cache quantization, a 12k context limit, and single-slot serving to eliminate FP16 KV-cache swap thrashing:
+
+- `OLLAMA_FLASH_ATTENTION=1`
+- `OLLAMA_KV_CACHE_TYPE=q8_0`
+- `OLLAMA_CONTEXT_LENGTH=12288`
+- `OLLAMA_NUM_PARALLEL=1`
+- `OLLAMA_MAX_LOADED_MODELS=1`
+- `OLLAMA_KEEP_ALIVE=30m`
+
+Two ways to run it:
+
+```sh
+# Option 1: run Ollama directly in the foreground
+./scripts/ollama_fast.sh
+
+# Option 2: persist env vars for Ollama.app via launchctl, then restart Ollama.app
+./scripts/ollama_fast.sh --apply-launchctl
+```
+
+### 10.3 `q-*` Benchmark vs `p-*` (2026-12-18)
+
+Re-ran the 3 dev boards (`gemma4:12b-it-qat`, images on, `seed=1`, `210 s` Gemma followed by `90 s` Scripted) under `q-gemma-vision` and `q-gemma-vision-scripted` (`runs/m2/cmp-table-8.txt`):
+
+| Board (Start) | Designer block | `p-gemma-vision-scripted` | `q-gemma-vision` | `q-gemma-vision-scripted` | `p-mover` |
+|---|---|---|---|---|---|
+| `charger-near` (`1 / 940.2`) | `0 / 159.0` (8v) | `1 / 925.2` (129%, incomplete) | **`0 / 878.4`** (100%) | **`0 / 877.1`** (`157.0` = **99%**) | `1 / 929.5` (incomplete) |
+| `interface-far` (`1 / 1154.8`) | `0 / 113.4` (6v) | **`1 / 1126.5`** (128%) | `1 / 1154.8` (153%) | `1 / 1131.6` (132%) | `1 / 1147.3` |
+| `interface-near` (`4 / 1201.2`) | `0 / 113.4` (6v) | **`1 / 1157.8`** (155%) | `1 / 1193.0` (187%) | `1 / 1193.0` (187%) | **`1 / 1131.9`** (133%) |
+
+- **`charger-near` breakthrough:** Gemma used `place_group` + `side` on `C3`/`C4`/`C6`/`C7` (`tx1` and `tx2`) followed by `place_near("L1", "U1.18", side="W")` (`tx3`) to close `/SW`, then rerouted `/CHG_BAT`, `/SW`, `/CHG_MID` (`tx4`) to reach `0 / 878.4`; Scripted polished to **`0 / 877.1`** (`157.0 mm` block cost = `99%` of designer).
+- **KRT & Scripted speed:** On `interface-near`, Gemma's KRT time dropped from `100.5 s` / 4 edits (`25.1 s/edit`) to `45.4 s` / 6 edits (`7.6 s/edit`). On `charger-near`, Gemma's KRT time dropped from `125.7 s` / 4 edits (`31.4 s/edit`) to `75.2 s` / 6 real edits (`12.5 s/edit`), and Scripted throughput rose from `3` transactions (`89.1 s`) to `11` transactions (`66.2 s`).
+- **Render & prompt overhead:** Per-image rendering dropped from `0.30–0.37 s` to `0.20–0.26 s`; on 1-request transactions (`interface-near` tx2–tx4), prompt tokens dropped 14%–21% (`6667→5742`, `8812→7136`, `11043→8702`).
+- **Single-seed variance on `interface-near` & `interface-far`:** On `interface-near`, Gemma placed 4 parts with `route=false` in `tx1` (leaving `R14` and `R18` out of the group) and hit one `64.0 s` model call in `tx5`. On `interface-far`, Gemma hit `finish_failed` on its `tx2` group move, leaving Scripted to improve from the start board to `1 / 1131.6` (still ahead of `p-mover` and `p-random-scripted`).
