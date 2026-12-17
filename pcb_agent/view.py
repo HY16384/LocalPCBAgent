@@ -76,7 +76,8 @@ def brief(path, mtime):
     end = log[-1] if log[-1]["type"] == "finish" else None
     best = next((r["best"] for r in reversed(log) if "best" in r), log[0]["score"])
     return dict(run=str(path.parent.relative_to(ROOT / "runs")), task=path.parent.name, label=path.parent.parent.name, policy=log[0].get("model") or log[0]["policy"],
-                start=log[0]["score"], best=best, finished=bool(end), seconds=end and end["seconds"], changed=mtime)
+                start=log[0]["score"], best=best, finished=bool(end), seconds=end and end["seconds"], changed=mtime,
+                started=mtime - end["seconds"] if end else getattr(path.stat(), "st_birthtime", mtime))   # the log has no clock time; its file appears a few seconds after the start
 
 
 def runs():

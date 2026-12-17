@@ -17,6 +17,7 @@ button{cursor:pointer}button:hover{border-color:var(--soft)}:focus-visible{outli
 .best{color:var(--good)}.reverted_to_best{color:var(--bad)}.working{color:var(--pick)}.quiet{color:var(--soft);font-weight:500}
 main{overflow:auto;padding:14px 16px 32px}
 .row{display:flex;gap:8px 14px;flex-wrap:wrap;align-items:center}.soft{color:var(--soft)}
+#hover{flex:0 0 100%;height:1.45em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}   /* always takes its line, so the boards never shift */
 .boards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0 6px}
 figure{margin:0}figcaption{padding:0 2px 4px;font-weight:600}
 canvas{display:block;width:100%;height:min(52vh,620px);background:#0c0e12;border:1px solid var(--line);border-radius:6px;cursor:grab;touch-action:none}
@@ -49,6 +50,7 @@ th{color:var(--soft);font-size:13px}td:first-child,th:first-child{text-align:lef
 const $=id=>document.getElementById(id), el=(t,txt,c)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(c)e.className=c;return e}
 const get=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 const q=o=>'?'+new URLSearchParams(o), name=n=>n.replaceAll('{slash}','/'), mm=v=>v.toFixed(1)
+const when=(t,o)=>new Date(t*1000).toLocaleString('en-GB',{hour:'2-digit',minute:'2-digit',...o}),day={day:'numeric',month:'short'}
 const SAY={best:['New best','The score is better than anything before, so this board became the best one.'],kept:['Not better, kept','The score did not beat the best board. The agent may continue from here; after three such steps in a row it goes back.'],
  reverted_to_best:['Not better, undone','The third step in a row without a new best, so the agent went back to the best board. This shows what was thrown away.'],
  no_change:['Nothing changed','No edit changed the board.'],working:['In progress','The agent is working on this step now. It has not been scored yet.'],
@@ -148,16 +150,16 @@ async function show(keep){
 function side(){const S=$('steps');S.replaceChildren()
   const add=(i,t,c,sc,sub)=>{const b=el('button'),top=el('b');top.append(el('span',t,c),el('span',sc,'soft'));b.append(top,el('small',sub));b.dataset.i=i;b.onclick=()=>{at=i;show(true)};const li=el('li');li.append(b);S.append(li)}
   add(0,run.finished?'Overall result':'Result so far','',`${run.start[0]} → ${run.best[0]} open`,`Start against best: cost ${mm(run.start[3])} → ${mm(run.best[3])}`)
-  run.steps.forEach((s,i)=>add(i+1,`${s.n}. ${SAY[s.verdict]?.[0]||s.verdict}`,['best','reverted_to_best','working'].includes(s.verdict)?s.verdict:'quiet',s.score?`${s.score[0]} open, ${mm(s.score[3])}`:'',s.edits.map(e=>e.title).join('; ')||'no edits'))}
+  run.steps.forEach((s,i)=>add(i+1,`${s.n}. ${SAY[s.verdict]?.[0]||s.verdict}`,['best','reverted_to_best','working'].includes(s.verdict)?s.verdict:'quiet',s.score?`${s.score[0]} open, ${mm(s.score[3])}`:'',(s.at!=null?when(run.started+s.at,{second:'2-digit'})+' · ':'')+(s.edits.map(e=>e.title).join('; ')||'no edits')))}
 async function open(id,keep){
   const r=await get('/run'+q({run:id})),same=run&&run.run===id,last=same&&at===run.steps.length&&at>0,was=same?run.steps.length+':'+(run.steps.at(-1)?.edits.length??''):'';run=r
   if(!same){at=r.live?r.steps.length:0;pick=null;view=null;$('base').value='before';location.hash=encodeURIComponent(id)}else if(last)at=r.steps.length
-  $('base').options[2].hidden=!r.designer;$('run').value=id;$('goal').textContent=r.goal;$('live').textContent=r.live?'● Running now':r.finished?'':'Stopped early'
+  $('base').options[2].hidden=!r.designer;$('run').value=id;$('goal').textContent=`Started ${when(r.started,{...day,year:'numeric',weekday:'short'})}${r.finished?`, ran ${Math.floor(r.seconds/60)} min ${Math.round(r.seconds%60)} s`:''}. ${r.goal}`;$('live').textContent=r.live?'● Running now':r.finished?'':'Stopped early'
   if(same&&was===r.steps.length+':'+(r.steps.at(-1)?.edits.length??''))return
   side();if(!same||last||!at)await show(same);else for(const b of $('steps').querySelectorAll('button'))b.setAttribute('aria-current',+b.dataset.i===at)
 }
 function fill(){const sel=$('run'),by=Map.groupBy(list,r=>r.run.includes('obsolete')?'Old runs':r.task),old=sel.value;sel.replaceChildren()
-  for(const[t,rows]of[...by].sort((a,b)=>(a[0]==='Old runs')-(b[0]==='Old runs'))){const g=el('optgroup');g.label=t;for(const r of rows){const o=el('option',`${t==='Old runs'?r.task+', ':''}${r.label}: ${r.start[0]} → ${r.best[0]} open, cost ${mm(r.start[3])} → ${mm(r.best[3])}${r.live?' (running)':''}`);o.value=r.run;g.append(o)}sel.append(g)}if(old)sel.value=old}
+  for(const[t,rows]of[...by].sort((a,b)=>(a[0]==='Old runs')-(b[0]==='Old runs'))){const g=el('optgroup');g.label=t;for(const r of rows){const o=el('option',`${t==='Old runs'?r.task+', ':''}${when(r.started,day)}, ${r.label}: ${r.start[0]} → ${r.best[0]} open, cost ${mm(r.start[3])} → ${mm(r.best[3])}${r.live?' (running)':''}`);o.value=r.run;g.append(o)}sel.append(g)}if(old)sel.value=old}
 async function poll(){try{const n=await get('/runs');if(JSON.stringify(n)!==JSON.stringify(list)){list=n;fill()}if(run&&!run.finished&&list.find(r=>r.run===run.run)?.live!==undefined)await open(run.run)}catch{}setTimeout(poll,3000)}
 
 $('run').onchange=e=>open(e.target.value);$('base').onchange=()=>show(true)
