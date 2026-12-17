@@ -20,6 +20,8 @@ def krt(script, *args, safe=True, timeout=300):
     args = [str(a) for a in args]
     if safe and script.startswith("py_router/route"):
         args += SAFE_ARGS
+        if script == "py_router/route.py" and "--defer-audits" not in args:
+            args += ["--defer-audits"]
     t = time.monotonic()
     p = subprocess.Popen([sys.executable, "-X", "utf8", str(KRT / script), *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, start_new_session=True,

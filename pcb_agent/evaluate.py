@@ -139,7 +139,7 @@ def triage(b, nets=None):
         if len(b.pads[n]) < 2:
             continue
         length, vias, ideal = b.length(n), b.vias(n), ideal_length(b.pads[n])
-        rows.append(dict(net=n, length_mm=round(length, 2), vias=vias, ideal_mm=round(ideal, 2),
+        rows.append(dict(net=n, length_mm=round(length, 2), vias=vias, pads=len(b.pads[n]), ideal_mm=round(ideal, 2),
                          detour=round(length / ideal, 2) if ideal else None,
                          excess_mm=round(length + VIA_COST_MM * vias - ideal, 2)))
     return sorted(rows, key=lambda r: (-r["excess_mm"], r["net"]))

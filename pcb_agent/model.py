@@ -11,32 +11,29 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import render
 from .tools import SCHEMAS, Rejected, check_args
 
-PROMPT = """You improve part of a printed circuit board for an engineer by calling tools. Call exactly one tool per reply.
-All positions are in mm; y points down. The block is already placed and routed, but not well. Find what is wrong with it and fix it.
+PROMPT = """Improve part of a PCB using tool calls (exactly one tool per reply). Positions are in mm; y points down.
 
-Every edit that changes the board is checked and scored at once. Only moves with route=false wait: they are scored with the next edit that routes, or when you call submit or run out of edits. Nets still without tracks are then routed for you.
-Score = [open connections, DRC errors, rule violations, routing cost]. Lower is better and earlier numbers matter far more.
-Routing cost = mm of track + 7.5 per via. Only a score below the best one counts as progress.
+Each routed edit is scored at once; route=false moves wait until the next routed edit or submit.
+Score = [open connections, DRC errors, rule violations, routing cost] (lower is better; earlier tiers dominate).
+Routing cost = mm of track + 7.5 per via.
 
-How to fix things:
-- Fix open nets first, then nets with a large excess: long detours and vias they do not need. Excess is a hint, not proof.
-- If a part is far from what it connects to, or on the wrong side, move it with place_near or place_at. Its nets are rerouted for you.
-- place_near crowds parts around one pad. When another part already sits at that pad, or a free area suits better, choose the spot yourself with place_at: x and y come from the pad positions below and the picture's grid.
-- If another net is in the way, use reroute_nets with your net first and the blocker after it: only those two or three, because one bad net undoes the whole edit. If a part is in the way, move the part. You cannot reroute what is marked (locked).
-- via_cost 30 makes the router avoid vias; a higher value does no more. avoid_layer keeps it off a layer where it can.
-- If a pour is split, a track cuts it at that place. Reroute the net of that track with avoid_layer set to the pour's layer, or move a part so the track takes another way.
-- When parts are in each other's way, move 2 to 6 of them as one edit with place_group, for example moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}]. One may take another's place. Their nets are rerouted together.
-- Never repeat an edit that did not help. If a reroute changes nothing, the same call never will: use a high via_cost, or move a part."""
+Rules:
+- Fix open nets first, then high-excess nets (long detours or unneeded vias).
+- Far/wrong-side parts: move with place_near or place_at (accepts exact x, y from pad coordinates or grid). Use side="N"|"S"|"E"|"W" on place_near/place_group to stay out of a net's way.
+- Blockers/crossings: use reroute_nets with target net first and 1-2 blockers after (never (locked) nets), or place_group (2-6 parts) to swap/clear movable parts together, e.g. moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}].
+- via_cost 30 avoids vias; avoid_layer keeps off a layer (useful when a track splits a pour).
+- Never repeat an edit that did not help: raise via_cost, co-route blockers, or move a part."""
 MODEL_TOOLS = ("place_near", "place_at", "place_group", "reroute_nets")   # these cover the others, and a model mixes up similar names
 ZOOMS = 2   # pictures between two edits: left alone, a model can spend a whole transaction looking
 FULL = 10_000   # tokens after which the conversation starts again
 CROP = {"type": "object", "required": ["target"], "properties": {
-    "target": {"type": "string", "description": "The net to highlight."},
-    "blockers": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 other nets to colour."},
-    "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1] in mm. Default: around the target net."},
-    "layers": {"type": "array", "items": {"type": "string"}, "description": "Copper layers to draw. Default: all."}}}
+    "target": {"type": "string", "description": "Net to highlight."},
+    "blockers": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 nets to colour."},
+    "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1] mm around target."},
+    "layers": {"type": "array", "items": {"type": "string"}, "description": "Copper layers to draw."}}}
 
 
 def _tool(name, description, parameters=None):
@@ -72,6 +69,7 @@ class Model:
         self.messages, self.call_id, self.note, self.requests = [], None, None, 0
         self.waiting, self.tokens, self.zooms = None, 0, 0   # the call that still needs an answer; length of the conversation
         self.stats = collections.Counter()   # the loop logs and clears this after every turn
+        self._last_parts = None
 
     def describe(self):
         version = hashlib.sha256(json.dumps([PROMPT, tools(True)]).encode()).hexdigest()[:12]
@@ -87,7 +85,7 @@ class Model:
         else:
             if self.tokens > FULL or not self.messages or not obs["history"]:
                 # Between transactions the conversation goes on, because the server can only reuse what it has already read.
-                self.messages, self.waiting, self.tokens = [{"role": "system", "content": PROMPT}], None, 0
+                self.messages, self.waiting, self.tokens, self._last_parts = [{"role": "system", "content": PROMPT}], None, 0, None
                 text = task(obs) + history(obs) + state(obs)
             else:
                 last = obs["history"][-1]
@@ -96,7 +94,8 @@ class Model:
                     self._answer(outcome)
                 elif self.waiting:   # the loop submitted because the edits ran out
                     self._answer({**said(last["edits"][-1], obs["suspects"]), **outcome})
-                text = "Next transaction. " + state(obs)
+                text = "Next transaction. " + state(obs, prev_parts=self._last_parts)
+            self._last_parts = {p["ref"]: p for p in obs.get("parts") or []}
             self.messages.append({"role": "user", "content": text})
             if self.images and obs["focus"]:
                 net = obs["focus"][0]["net"]
@@ -185,16 +184,16 @@ class Model:
         t = time.monotonic()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "crop.png"
-            p = subprocess.run([sys.executable, "-m", "pcb_agent.render", obs["pcb"], str(out), json.dumps({**options, "parts": obs["movable"] if obs["bbox"] else []})],
-                               capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent, timeout=120)
-            if p.returncode:
-                error = p.stderr.strip()[-300:]
-                raise Rejected(error) if answer and error.startswith("unknown") else RuntimeError(f"rendering failed: {error}")
+            try:
+                legend = render.render_to_png(obs["pcb"], str(out), {**options, "parts": obs["movable"] if obs["bbox"] else []})
+            except ValueError as e:
+                msg = str(e)
+                raise Rejected(msg) if answer and msg.startswith("unknown") else RuntimeError(f"rendering failed: {msg}") from e
             data = base64.b64encode(out.read_bytes()).decode()
         self.stats["render_ms"] += round((time.monotonic() - t) * 1000)
         if answer:
             self._answer({"ok": True, "picture": "in the next message", "pictures_left_before_the_next_edit": self.zooms})
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": "Picture of the board now: " + p.stdout.strip()},
+        self.messages.append({"role": "user", "content": [{"type": "text", "text": "Picture of the board now: " + legend.strip()},
                                                           {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}}]})
 
 
@@ -213,21 +212,51 @@ def history(obs):
     return "\n".join(["Earlier transactions, oldest first:", *rows, "", ""]) if rows else ""
 
 
-def state(obs):
+def _blk(w):
+    if w.startswith("track of "):
+        return w[9:]
+    if w.startswith("via of "):
+        return "via " + w[7:]
+    return w
+
+
+def _part_line(p):
+    return f"- {p['ref']} ({p['at'][0]:.1f},{p['at'][1]:.1f}) {p['angle']:.0f}°; " + "; ".join(
+        f"{c['pin']}: {c['net']} -> " + (f"rail({c['pins']})" if c["pins"] > 4 else f"{c['nearest']} {c['mm']} {_compass(c['pad'], c['at'])}")
+        for c in sorted(p["connects"], key=lambda c: c["pins"]))
+
+
+def state(obs, prev_parts=None):
     """The board as it is now. The model gets the same facts with and without images."""
-    lines = [f"Score now {list(obs['score'])}, best {list(obs['best'])}. Up to {obs['edits_left']} edits in this transaction."]
+    lines = [f"Score {list(obs['score'])}, best {list(obs['best'])}. Edits left: {obs['edits_left']}."]
     for title, rows in (("Open connections and DRC errors", obs["problems"]), ("Rule violations", obs["constraint_violations"])):
         lines += [title + ":", *("- " + r for r in rows)] if rows else []
-    lines += ["Nets, worst first (length mm | vias | shortest possible mm | excess | on the direct line between its pads):"]
-    lines += [f"- {s['net']}: " + ("OPEN | " if s["open"] else "") + f"{s['length_mm']:.1f} | {s['vias']} | {s['ideal_mm']:.1f} | {s['excess_mm']:.1f} | {', '.join(s['in_the_way'][:5]) or 'nothing'}"
+    lines += ["Nets, worst first (len mm | vias | ideal mm | excess | blockers):"]
+    lines += [f"- {s['net']}: " + ("OPEN | " if s["open"] else "") + f"{s['length_mm']:.1f} | {s['vias']} | {s['ideal_mm']:.1f} | {s['excess_mm']:.1f} | {', '.join(_blk(w) for w in s['in_the_way'][:5]) or 'none'}"
+              + (f"; movable parts in way: {', '.join(s['blocking_parts'])}" if s.get("blocking_parts") else "")
               for s in obs["suspects"] if s["open"] or s["excess_mm"] > 1]
-    if obs["parts"]:
-        lines += ["Parts you may move (centre, rotation; pin: net -> nearest pad to reach, distance and direction):"]
-        lines += [f"- {p['ref']} ({p['at'][0]:.1f}, {p['at'][1]:.1f}) {p['angle']:.0f}°; " + "; ".join(
-            f"{c['pin']}: {c['net']} -> " + (f"shared by {c['pins']} pads, any will do" if c["pins"] > 4 else f"{c['nearest']} {c['mm']} {_compass(c['pad'], c['at'])}")
-            for c in sorted(p["connects"], key=lambda c: c["pins"])) for p in obs["parts"]]
+    if obs.get("crossings"):
+        pairs = [f"{c['a']} ({c['net_a']}) x {c['b']} ({c['net_b']})" for c in obs["crossings"]]
+        lines += [f"Crossing connections (swap parts with place_group): {'; '.join(pairs)}"]
+    if obs.get("parts"):
+        far = []
+        for p in obs["parts"]:
+            sig = [c for c in p.get("connects", []) if c["pins"] <= 4]
+            if sig:
+                primary = min(sig, key=lambda c: (c["pins"], -c["mm"]))
+                if primary["mm"] >= 2.0:
+                    far.append((primary["mm"], p["ref"], primary["nearest"]))
+        if far:
+            far.sort(key=lambda item: (-item[0], item[1]))
+            lines += ["Far parts (>=2 mm from target): " + ", ".join(f"{ref} ({mm:.1f} mm -> {nearest})" for mm, ref, nearest in far[:6])]
+        if prev_parts is None:
+            lines += ["Parts you may move (centre, rot; pin: net -> target mm dir):"]
+            lines += [_part_line(p) for p in obs["parts"]]
+        else:
+            changed = [p for p in obs["parts"] if p != prev_parts.get(p["ref"])]
+            lines += (["Parts moved/changed:", *(_part_line(p) for p in changed)] if changed else ["Parts unchanged."])
     for f in obs["focus"]:
-        lines += [f"A net to look at: {f['net']}. Pads: {', '.join(f['pads'])}. Vias at {f['vias_at'] or 'none'}. Track mm by layer: {f['track_mm_by_layer'] or 'none'}."]
+        lines += [f"Focus {f['net']}: pads {', '.join(f['pads'])}; vias {f['vias_at'] or 'none'}; layers {f['track_mm_by_layer'] or 'none'}."]
     return "\n".join(lines)
 
 

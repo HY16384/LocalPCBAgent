@@ -29,10 +29,11 @@ def say(r):
     nets = ", ".join(plain(str(n)) for n in a.get("nets") or [a.get("net", "")])
     how = [f"avoiding vias (cost {a['via_cost']:g})"] if isinstance(a.get("via_cost"), (int, float)) and a["via_cost"] > 7.5 else []
     how += ["with layer preferences"] if a.get("layer_costs") else []
-    title = {"place_near": f"Move {a.get('ref')} next to {a.get('pad')}", "place_at": f"Move {a.get('ref')} to ({a.get('x')}, {a.get('y')})",
+    title = {"place_near": f"Move {a.get('ref')} next to {a.get('pad')}" + (f" ({a['side']})" if a.get("side") else ""),
+             "place_at": f"Move {a.get('ref')} to ({a.get('x')}, {a.get('y')})",
              "move_component": f"Move {a.get('ref')} by ({a.get('dx')}, {a.get('dy')}) mm", "rotate_component": f"Turn {a.get('ref')} by {a.get('angle')}°",
              "rip_up_nets": f"Remove the tracks of {nets}",
-             "place_group": "Move " + ", ".join(f"{m.get('ref')} next to {m['pad']}" if m.get("pad") else f"{m.get('ref')} to ({m.get('x')}, {m.get('y')})" for m in a.get("moves") or [])}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
+             "place_group": "Move " + ", ".join((f"{m.get('ref')} next to {m['pad']}" + (f" ({m['side']})" if m.get("side") else "")) if m.get("pad") else f"{m.get('ref')} to ({m.get('x')}, {m.get('y')})" for m in a.get("moves") or [])}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
     if r["type"] == "finish_moves":
         title = f"Automatic: route what the moves left open ({nets})"
     elif a.get("route") is False:

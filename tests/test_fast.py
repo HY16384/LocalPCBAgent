@@ -1,6 +1,7 @@
 """Checks that need neither KiCad nor the router.  python -m unittest discover tests"""
 import http.server
 import json
+import re
 import tempfile
 import threading
 import time
@@ -13,7 +14,7 @@ from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
 from pcb_agent.spec import Classes, DiffPair, NetWidth, Scope, Spec
-from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, _open_pad, too_narrow
+from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, _open_pad, _radial_map, _spot_turn, too_narrow
 
 
 def part(ref, x, net1, net2):
@@ -149,12 +150,39 @@ class Fast(unittest.TestCase):
         self.assertTrue(all(y >= 4 for _, y in find(Scope(allowed_bbox=[-3, 4, 35, 9]))))
 
     def test_scripted_finishes_open_nets_first(self):
-        row = lambda net, open: dict(net=net, open=open, blocking_nets=["B"])
-        obs, p = dict(results=[], suspects=[row("O", True), row("L", False)], best=(1, 0, 0, 9.)), policies.Scripted()
-        self.assertEqual([p.act(obs)[0] for _ in range(3)], ["reroute_net", "reroute_nets", "reroute_net"])
-        self.assertEqual(p.act(obs)[1], {"net": "L"})
-        self.assertEqual(p.act({**obs, "best": (1, 0, 0, 8.)})[1], {"net": "L"})   # shorter only: the open net is not tried again
-        self.assertEqual(p.act({**obs, "best": (0, 0, 0, 8.)})[1], {"net": "O"})
+        row = lambda net, open, vias=0: dict(net=net, open=open, vias=vias, pads=2, ideal_mm=5.0, blocking_nets=["B"])
+        obs = dict(results=[], suspects=[row("O", True, 2), row("V", False, 2), row("L", False, 0)], best=(1, 0, 0, 9.))
+        p = policies.Scripted()
+        self.assertEqual([p.act(obs) for _ in range(6)], [
+            ("reroute_net", {"net": "O"}),
+            ("reroute_nets", {"nets": ["O", "B"]}),
+            ("reroute_nets", {"nets": ["V", "B"], "via_cost": 30}),
+            ("reroute_net", {"net": "V", "via_cost": 30}),
+            ("reroute_net", {"net": "V"}),
+            ("reroute_net", {"net": "L"}),
+        ])
+        self.assertEqual(p.act({**obs, "best": (1, 0, 0, 8.)}), ("reroute_nets", {"nets": ["V", "B"], "via_cost": 30}))   # shorter only: open net is not tried again
+        self.assertEqual(p.act({**obs, "best": (0, 0, 0, 8.)}), ("reroute_net", {"net": "O"}))
+
+    def test_scripted_via_polish_ordering(self):
+        """triage includes pads; Scripted polishes short high-via non-rails blockers-first, and shared rails last with few-vias first."""
+        rows = evaluate.triage(Board(self.src / "b.kicad_pcb"))
+        self.assertEqual({r["net"]: r["pads"] for r in rows}, {"SIG": 2, "SIG2": 2})
+        suspects = [
+            dict(net="RAIL", open=False, vias=4, pads=6, ideal_mm=8.0, blocking_nets=["B"]),
+            dict(net="LONG", open=False, vias=1, pads=2, ideal_mm=12.0, blocking_nets=["B"]),
+            dict(net="SHORT", open=False, vias=2, pads=2, ideal_mm=4.0, blocking_nets=["B"]),
+        ]
+        obs = dict(results=[], suspects=suspects, best=(0, 0, 0, 20.0))
+        p = policies.Scripted()
+        self.assertEqual([p.act(obs) for _ in range(6)], [
+            ("reroute_nets", {"nets": ["SHORT", "B"], "via_cost": 30}),
+            ("reroute_net", {"net": "SHORT", "via_cost": 30}),
+            ("reroute_nets", {"nets": ["LONG", "B"], "via_cost": 30}),
+            ("reroute_net", {"net": "LONG", "via_cost": 30}),
+            ("reroute_net", {"net": "RAIL", "via_cost": 30}),
+            ("reroute_nets", {"nets": ["RAIL", "B"], "via_cost": 30}),
+        ])
 
     def test_pair_rule(self):
         """Two 10 mm tracks, 0.2 mm wide with a 0.2 mm gap."""
@@ -542,6 +570,374 @@ class Fast(unittest.TestCase):
         why = [x["result"]["reason"] for x in log if x.get("tool") == "move_component"]
         self.assertEqual([w.startswith("already tried") for w in why], [False, False, True])   # only on an unchanged board
 
+
+    def test_decoupling_cap_orientation_in_near(self):
+        """A 2-pin decoupling cap (+1V8 shared rail with >4 pads + GND zone net) points its GND pad away from the target chip."""
+        u5 = ('(footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U5") '
+              '(pad "1" smd rect (at -1 0) (size 0.6 0.6) (layers "F.Cu") (net "+1V8")) '
+              '(pad "2" smd rect (at 1 0) (size 0.6 0.6) (layers "F.Cu") (net "SIG")))')
+        board = "(kicad_pcb " + "\n".join([
+            '(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))',
+            u5,
+            part("C15", 10, "+1V8", "GND"),
+            *[part(f"U{i}", 20 + 5 * i, "+1V8", f"N{i}") for i in range(6, 10)],
+            '(zone (net "GND") (layer "B.Cu"))',
+        ]) + ")"
+        (self.src / "b.kicad_pcb").write_text(board)
+        t = Tools(self.src)
+        # Placed at U5.1 (+1V8 at x=-1): C15.1 (+1V8) lands at x=-1, C15.2 (GND) turns to x=-3 (away from U5 at x=0).
+        dx, dy, turn = t._near("C15", "U5.1", None)
+        self.assertEqual((round(dx, 3), round(dy, 3), turn % 360), (-12.0, 0.0, 180))
+        # Placed at U5.2 (non-+1V8 pad at x=1): centre lands at x=1, C15.2 (GND) points away to x=2 (turn=0).
+        dx, dy, turn = t._near("C15", "U5.2", None)
+        self.assertEqual((round(dx, 3), round(dy, 3), turn % 360), (-9.0, 0.0, 0))
+
+    def test_side_in_free_spots_place_near_and_place_group(self):
+        """Directional side biases free spot selection to N/S/E/W and rejects invalid sides."""
+        t = Tools(self.src)
+        b = Board(self.src / "b.kicad_pcb")
+        want = (10.0, 0.0)
+        self.assertLess(_free_spots(b, "C2", want, 0, 3, set(), t.classes, t.scope, side="W")[0][0], want[0])
+        self.assertGreater(_free_spots(b, "C2", want, 0, 3, set(), t.classes, t.scope, side="E")[0][0], want[0])
+        self.assertLess(_free_spots(b, "C2", want, 0, 3, set(), t.classes, t.scope, side="N")[0][1], want[1])
+        self.assertGreater(_free_spots(b, "C2", want, 0, 3, set(), t.classes, t.scope, side="S")[0][1], want[1])
+        self.assertRaises(Rejected, t.call, "place_near", {"ref": "C2", "pad": "C1.1", "side": "NE"})
+        self.assertRaises(Rejected, t.call, "place_group", {"moves": [{"ref": "C2", "pad": "C1.1", "side": "NE"}, {"ref": "R1", "pad": "J1.1"}]})
+
+        def fake_run(self_, s, script, *args):
+            txt = s.board.text
+            i = 0
+            while i < len(args):
+                if args[i] == "set":
+                    ref, nx, ny = args[i + 1], float(args[i + 2]), float(args[i + 3])
+                    rot = int(args[i + 5])
+                    txt = re.sub(
+                        rf'\(at [^)]+\) (\(property "Reference" "{re.escape(ref)}"\))',
+                        rf'(at {nx:g} {ny:g}{f" {rot}" if rot else ""}) \1',
+                        txt,
+                    )
+                    i += 6
+                else:
+                    i += 1
+            s.write(txt)
+
+        with mock.patch.object(Tools, "_run", fake_run), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}), \
+                mock.patch.object(Tools, "_route", lambda *_: False):
+            res_w = t.call("place_near", {"ref": "C2", "pad": "C1.1", "side": "W", "route": False})
+            self.assertLess(res_w["now_at"][0], -2.0)
+            (self.src / "b.kicad_pcb").write_text(BOARD.replace("(locked yes)", ""))
+            t = Tools(self.src)
+            res_g = t.call("place_group", {"moves": [{"ref": "C2", "pad": "C1.1", "side": "S"}, {"ref": "R1", "x": 30, "y": 2}], "route": False})
+            self.assertGreater(res_g["now_at"]["C2"][1], 0.0)
+            self.assertEqual(view.say({"type": "edit", "tool": "place_near", "args": {"ref": "C2", "pad": "C1.1", "side": "W"}, "result": {"ok": True, "changed": True}})["title"],
+                             "Move C2 next to C1.1 (W)")
+            self.assertEqual(view.say({"type": "edit", "tool": "place_group", "args": {"moves": [{"ref": "C2", "pad": "C1.1", "side": "S"}, {"ref": "R1", "x": 30, "y": 2}]}, "result": {"ok": True, "changed": True}})["title"],
+                             "Move C2 next to C1.1 (S), R1 to (30, 2)")
+
+    def test_poses_uses_move_via_cost_and_falls_back(self):
+        """_poses routes with MOVE_VIA_COST (--via-cost 200) and falls back to default routing if incomplete or lost."""
+        def fake_run(self_, s, script, *args):
+            ref, nx, ny = args[1], float(args[2]), float(args[3])
+            txt = s.board.text
+            x0, y0, *_ = s.board.poses[ref]
+            s.write(txt.replace(f'(at {x0:g} {y0:g}) (property "Reference" "{ref}")', f'(at {nx:g} {ny:g}) (property "Reference" "{ref}")'))
+
+        empty = {"unconnected_items": [], "violations": []}
+        # 1. High via-cost succeeds -> no fallback call
+        t, calls = Tools(self.src), []
+        def route_ok(_, s, nets, *opts):
+            calls.append((nets, opts))
+            s.write(s.board.text[:-1] + track("SIG", -1, 0, 12, 0) + ")")
+            return False
+        with mock.patch.object(Tools, "_run", fake_run), mock.patch.object(Tools, "_hits", lambda *_: empty), mock.patch.object(Tools, "_route", route_ok):
+            t.call("place_at", {"ref": "C2", "x": 13, "y": 0})
+        self.assertEqual(calls, [(["SIG"], ("--via-cost", 200))])
+
+        # 2. High via-cost leaves net incomplete/empty -> fallback succeeds and is kept
+        (self.src / "b.kicad_pcb").write_text(BOARD)
+        t, calls = Tools(self.src), []
+        def route_fb(_, s, nets, *opts):
+            calls.append((nets, opts))
+            if opts:
+                return True
+            s.write(s.board.text[:-1] + track("SIG", -1, 0, 12, 0) + ")")
+            return False
+        with mock.patch.object(Tools, "_run", fake_run), mock.patch.object(Tools, "_hits", lambda *_: empty), mock.patch.object(Tools, "_route", route_fb):
+            res = t.call("place_at", {"ref": "C2", "x": 13, "y": 0})
+        self.assertEqual(calls, [(["SIG"], ("--via-cost", 200)), (["SIG"], ())])
+        self.assertEqual(res["maybe_open"], [])
+        self.assertGreater(t.board.length("SIG"), 0)
+
+        # 3. High via-cost is incomplete (0 lost), fallback loses the net (1 lost) -> high via-cost board is restored
+        (self.src / "b.kicad_pcb").write_text(BOARD)
+        t, calls = Tools(self.src), []
+        def route_keep_tried(_, s, nets, *opts):
+            calls.append((nets, opts))
+            if opts:
+                s.write(s.board.text[:-1] + track("SIG", -1, 0, 12, 0) + ")")
+                return True
+            return True
+        with mock.patch.object(Tools, "_run", fake_run), mock.patch.object(Tools, "_hits", lambda *_: empty), mock.patch.object(Tools, "_route", route_keep_tried):
+            t.call("place_at", {"ref": "C2", "x": 13, "y": 0})
+        self.assertEqual(calls, [(["SIG"], ("--via-cost", 200)), (["SIG"], ())])
+        self.assertGreater(t.board.length("SIG"), 0)
+
+    def test_tap_before_route_and_preserved_on_fallback(self):
+        """_tap runs before _route so signal routing sees the tap, and MOVE_VIA_COST fallback preserves the tap."""
+        def fake_run(self_, s, script, *args):
+            ref, nx, ny = args[1], float(args[2]), float(args[3])
+            txt = s.board.text
+            x0, y0, *_ = s.board.poses[ref]
+            s.write(txt.replace(f'(at {x0:g} {y0:g}) (property "Reference" "{ref}")', f'(at {nx:g} {ny:g}) (property "Reference" "{ref}")'))
+
+        t, events, tap_seen_in_route = Tools(self.src), [], []
+        open_gnd = {"unconnected_items": [{"items": [{"description": "Pad 2 [GND] of C1 on F.Cu"}]}], "violations": []}
+
+        def fake_tap(self_, s, net, name, ref):
+            events.append(("tap", net, name, ref))
+            s.write(s.board.text[:-1] + track("GND", 0, 2, 0, 3) + ")")
+            return True
+
+        def fake_route(self_, s, nets, *opts):
+            events.append(("route", opts))
+            tap_seen_in_route.append(((0.0, 2.0), (0.0, 3.0)) in {c.points for c in s.board.copper if c.net == "GND"})
+            if opts:
+                return True   # force fallback to `placed`
+            s.write(s.board.text[:-1] + track("SIG", 0, 0, 9, 0) + ")")
+            return False
+
+        with mock.patch.object(Tools, "_run", fake_run), mock.patch.object(Tools, "_hits", lambda *_: open_gnd), \
+                mock.patch.object(Tools, "_tap", fake_tap), mock.patch.object(Tools, "_route", fake_route):
+            t.call("place_at", {"ref": "C1", "x": 1, "y": 0})
+        self.assertEqual(events, [("tap", "GND", "2", "C1"), ("route", ("--via-cost", 200)), ("route", ())])
+        self.assertEqual(tap_seen_in_route, [True, True])
+        self.assertIn(((0.0, 2.0), (0.0, 3.0)), {c.points for c in t.board.copper if c.net == "GND"})
+
+    def test_corridor_parts_crossings_and_state_rendering(self):
+        """corridor_parts, crossings, and state(obs) expose obstacles, crossings, and far parts without breaking minimal obs."""
+        u1 = ('(footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U1") '
+              '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "N1")) '
+              '(pad "2" smd rect (at 4 0) (size 0.6 0.6) (layers "F.Cu") (net "N2")))')
+        r1 = ('(footprint "x" (layer "F.Cu") (at 4 4) (property "Reference" "R1") '
+              '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "N1")) '
+              '(pad "2" smd rect (at 0 1) (size 0.6 0.6) (layers "F.Cu") (net "GND")))')
+        r2 = ('(footprint "x" (layer "F.Cu") (at 0 4) (property "Reference" "R2") '
+              '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "N2")) '
+              '(pad "2" smd rect (at 0 1) (size 0.6 0.6) (layers "F.Cu") (net "GND")))')
+        r3 = ('(footprint "x" (layer "F.Cu") (at 2 2) (property "Reference" "R3") '
+              '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "N3")) '
+              '(pad "2" smd rect (at 0 1) (size 0.6 0.6) (layers "F.Cu") (net "GND")))')
+        r4_back = ('(footprint "x" (layer "B.Cu") (at 0 5) (property "Reference" "R4") '
+                   '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu") (net "N4")) '
+                   '(pad "2" smd rect (at 0 1) (size 0.6 0.6) (layers "B.Cu") (net "GND")))')
+        u2_back = ('(footprint "x" (layer "B.Cu") (at 4 0) (property "Reference" "U2") '
+                   '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "B.Cu") (net "N4")))')
+        board = "(kicad_pcb " + "\n".join([
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal))',
+            u1, u2_back, r1, r2, r3, r4_back, '(zone (net "GND") (layer "B.Cu"))',
+        ]) + ")"
+        (self.src / "b.kicad_pcb").write_text(board)
+        t = Tools(self.src, Spec(Scope(allowed_refs=["R1", "R2", "R3", "R4"])))
+        self.assertEqual(t.corridor_parts("N1"), ["R3"])
+        self.assertEqual(t.corridor_parts("N2"), ["R3"])
+        self.assertEqual(t.crossings(), [{"a": "R1", "net_a": "N1", "b": "R2", "net_b": "N2"}])
+
+        minimal_obs = dict(
+            score=(0, 0, 0, 10.0), best=(0, 0, 0, 10.0), edits_left=6, problems=[], constraint_violations=[],
+            suspects=[dict(net="N1", open=False, length_mm=6.0, vias=1, ideal_mm=4.0, excess_mm=9.5, in_the_way=["track of N2"])],
+            parts=[], focus=[],
+        )
+        self.assertIn("N1:", model.state(minimal_obs))
+        rich_obs = {
+            **minimal_obs,
+            "suspects": [{**minimal_obs["suspects"][0], "blocking_parts": ["R3"]}],
+            "crossings": [{"a": "R1", "net_a": "N1", "b": "R2", "net_b": "N2"}],
+            "parts": t.describe_parts(),
+        }
+        rendered = model.state(rich_obs)
+        self.assertIn("movable parts in way: R3", rendered)
+        self.assertIn("Crossing connections (swap parts with place_group): R1 (N1) x R2 (N2)", rendered)
+        self.assertIn("Far parts (>=2 mm from target):", rendered)
+        self.assertIn("R1 (5.7 mm -> U1.1)", rendered)
+
+    def test_near_bridging_and_radial_orientation(self):
+        """2-signal bridging anchors at clamped midpoint; 0/1-signal radial orientation rotates per landing side."""
+        # 1. 2-signal bridging (unclamped midpoint and >2.5 mm clamped anchor)
+        u1 = ('(footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U1") '
+              '(pad "1" smd rect (at 0 0) (size 0.6 0.6) (layers "F.Cu") (net "S1")) '
+              '(pad "2" smd rect (at 4 0) (size 0.6 0.6) (layers "F.Cu") (net "S2")))')
+        l1 = part("L1", 10, "S1", "S2")
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers (0 "F.Cu" signal) (2 "B.Cu" signal))', u1, l1]) + ")")
+        t = Tools(self.src, Spec(Scope(allowed_refs=["L1"])))
+        dx, dy, turn = t._near("L1", "U1.1", None)
+        self.assertEqual((round(10 + dx, 3), round(dy, 3), turn % 360), (2.0, 0.0, 0))   # midpoint of (0,0) and (4,0)
+
+        u1_far = u1.replace("(at 4 0)", "(at 10 0)")
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers (0 "F.Cu" signal) (2 "B.Cu" signal))', u1_far, l1]) + ")")
+        t = Tools(self.src, Spec(Scope(allowed_refs=["L1"])))
+        dx, dy, turn = t._near("L1", "U1.1", None)
+        self.assertEqual((round(10 + dx, 3), round(dy, 3), turn % 360), (2.5, 0.0, 0))   # midpoint (5,0) clamped to 2.5 mm from (0,0)
+
+        # 2. Radial orientation map and _free_spots / _poses integration
+        u5 = ('(footprint "x" (layer "F.Cu") (at 0 0) (property "Reference" "U5") '
+              '(pad "1" smd rect (at 0 -1) (size 0.6 0.6) (layers "F.Cu") (net "SIG")) '
+              '(pad "2" smd rect (at 0 1) (size 0.6 0.6) (layers "F.Cu") (net "OTHER")))')
+        r14 = part("R14", 10, "SIG", "GND")   # pad 1 (SIG) at dx=-1, pad 2 (GND) at dx=+1
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join([
+            '(layers (0 "F.Cu" signal) (2 "B.Cu" signal))', u5, r14, '(zone (net "GND") (layer "B.Cu"))',
+        ]) + ")")
+        t = Tools(self.src, Spec(Scope(allowed_refs=["R14"])))
+        radial = t._radial("R14", "U5.1", None)
+        self.assertIsNotNone(radial)
+        self.assertEqual(radial[1], {"E": 0, "W": 180, "S": 270, "N": 90})
+        self.assertEqual(_spot_turn((0, -3), 0, radial), 90)
+        self.assertEqual(_spot_turn((0, 1), 0, radial), 270)
+        spots = _free_spots(t.board, "R14", (0, -2), 0, 5, {"SIG", "GND"}, t.classes, t.scope, side="N", radial=radial)
+        self.assertTrue(spots and spots[0][1] < -1.0)
+
+        rots = []
+        def fake_run(self_, s, script, *args):
+            ref, nx, ny = args[1], float(args[2]), float(args[3])
+            rot = int(args[args.index("--rot") + 1])
+            rots.append(rot)
+            x0, y0, *_ = s.board.poses[ref]
+            s.write(s.board.text.replace(f'(at {x0:g} {y0:g}) (property "Reference" "{ref}")', f'(at {nx:g} {ny:g} {rot}) (property "Reference" "{ref}")'))
+        with mock.patch.object(Tools, "_run", fake_run), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}), \
+                mock.patch.object(Tools, "_route", lambda *_: False):
+            res = t.call("place_near", {"ref": "R14", "pad": "U5.1", "side": "N", "route": False})
+        self.assertEqual(rots, [90])
+        self.assertLess(res["now_at"][1], -1.0)
+
+    def test_krt_defer_audits_and_place_group_batching(self):
+        """--defer-audits is added only for route.py; place_group batches place_pose.py into one call."""
+        import subprocess
+        from pcb_agent import krt as krt_mod
+
+        seen_cmds = []
+        def fake_popen(cmd, **kw):
+            seen_cmds.append(cmd)
+            m = mock.MagicMock()
+            m.communicate.return_value = ("", "")
+            m.returncode = 0
+            return m
+
+        with mock.patch.object(subprocess, "Popen", fake_popen):
+            krt_mod.krt("py_router/route.py", "in.kicad_pcb", "out.kicad_pcb", "--nets", "A")
+            krt_mod.krt("py_router/route_diff.py", "in.kicad_pcb", "out.kicad_pcb", "--nets", "A", "B")
+        self.assertIn("--defer-audits", seen_cmds[0])
+        self.assertNotIn("--defer-audits", seen_cmds[1])
+
+        (self.src / "b.kicad_pcb").write_text(BOARD.replace("(locked yes)", ""))
+        t, pose_calls = Tools(self.src), []
+
+        def fake_run(self_, s, script, *args):
+            pose_calls.append(args)
+            txt, i = s.board.text, 0
+            while i < len(args):
+                if args[i] == "set":
+                    ref, nx, ny, rot = args[i + 1], float(args[i + 2]), float(args[i + 3]), int(args[i + 5])
+                    txt = re.sub(
+                        rf'\(at [^)]+\) (\(property "Reference" "{re.escape(ref)}"\))',
+                        rf'(at {nx:g} {ny:g}{f" {rot}" if rot else ""}) \1',
+                        txt,
+                    )
+                    i += 6
+                else:
+                    i += 1
+            s.write(txt)
+
+        with mock.patch.object(Tools, "_run", fake_run), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}):
+            t.call("place_group", {"moves": [{"ref": "C2", "pad": "C1.1", "side": "S"}, {"ref": "R1", "x": 30, "y": 2}], "route": False})
+        self.assertEqual(len(pose_calls), 1)
+        self.assertEqual(pose_calls[0].count("set"), 2)
+
+    def test_route_merges_rail_and_targeted_via_cost_fallback(self):
+        """_route merges same-(width, neck) signal+rail nets with --ordering original; targeted fallback retries only incomplete nets."""
+        rail_board = "(kicad_pcb " + "\n".join([
+            '(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))',
+            part("U1", 0, "S1", "VCC"),
+            part("R1", 5, "S1", "VCC"),
+            part("R2", 10, "S2", "VCC"),
+            *[part(f"U{i}", 20 + 5 * i, "VCC", f"X{i}") for i in range(2, 6)],
+            track("S1", -1, 0, 4, 0),
+            track("S2", 9, 0, 15, 0),
+            track("VCC", 1, 0, 6, 0),
+        ]) + ")"
+        (self.src / "b.kicad_pcb").write_text(rail_board)
+        t = Tools(self.src)
+
+        routed_calls = []
+        def fake_run(self_, s, script, *args):
+            routed_calls.append(args)
+            if "--json-out" in args:
+                rep = Path(args[args.index("--json-out") + 1])
+                rep.write_text(json.dumps({"pad_pairs_connected": 2, "pad_pairs_total": 3, "failed_multipoint": [{"net_name": "VCC"}]}))
+
+        with mock.patch.object(Tools, "_run", fake_run), t._scratch() as s:
+            inc = t._route(s, ["VCC", "S1", "S2"], "--via-cost", 200)
+        self.assertTrue(inc)
+        self.assertEqual(len(routed_calls), 1)   # single merged route.py call!
+        nets_idx = routed_calls[0].index("--nets")
+        end_idx = routed_calls[0].index("--via-cost")
+        self.assertEqual(routed_calls[0][nets_idx + 1:end_idx][-1], "VCC")   # rail ordered last
+        self.assertIn("--ordering", routed_calls[0])
+        self.assertEqual(t._last_incomplete, {"VCC"})
+
+        # Targeted fallback on R1 move (signal = {S1, VCC}): vc=200 leaves only VCC incomplete -> fallback retries ONLY [VCC]!
+        t = Tools(self.src)
+        fallback_calls = []
+        def fake_run_pos(self_, s, script, *args):
+            if script.endswith("place_pose.py"):
+                ref, nx, ny = args[1], float(args[2]), float(args[3])
+                x0, y0, *_ = s.board.poses[ref]
+                s.write(s.board.text.replace(f'(at {x0:g} {y0:g}) (property "Reference" "{ref}")', f'(at {nx:g} {ny:g}) (property "Reference" "{ref}")'))
+                return
+            nets_start = args.index("--nets") + 1
+            nets_end = next(j for j in range(nets_start, len(args)) if str(args[j]).startswith("--"))
+            nets = list(args[nets_start:nets_end])
+            fallback_calls.append((nets, "--via-cost" in args))
+            rep = Path(args[args.index("--json-out") + 1])
+            if "--via-cost" in args:
+                s.write(s.board.text[:-1] + track("S1", 0, 0, 4, 0) + track("VCC", 1, 0, 2, 0) + ")")
+                rep.write_text(json.dumps({"pad_pairs_connected": 2, "pad_pairs_total": 3, "failed_multipoint": [{"net_name": "VCC"}]}))
+            else:
+                s.write(s.board.text[:-1] + track("VCC", 1, 0, 6, 0) + ")")
+                rep.write_text(json.dumps({"pad_pairs_connected": 3, "pad_pairs_total": 3}))
+
+        with mock.patch.object(Tools, "_run", fake_run_pos), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}):
+            res = t.call("place_at", {"ref": "R1", "x": 6, "y": 1})
+        self.assertEqual(res["maybe_open"], [])
+        self.assertEqual(fallback_calls, [(["S1", "VCC"], True), (["VCC"], False)])
+
+    def test_delta_parts_and_in_process_render(self):
+        """state(obs, prev_parts) emits compact deltas on unchanged/changed parts, and render_to_png renders 640px in-process."""
+        from PIL import Image
+        from pcb_agent import render
+
+        p1 = dict(ref="R1", at=[1.0, 2.0], angle=0.0, connects=[dict(net="S1", pins=2, pin="1", pad=[0.0, 2.0], nearest="U1.1", at=[0.0, 0.0], mm=2.0)])
+        p2 = dict(ref="R2", at=[5.0, 6.0], angle=90.0, connects=[dict(net="S2", pins=2, pin="1", pad=[5.0, 5.0], nearest="U1.2", at=[5.0, 0.0], mm=5.0)])
+        obs = dict(score=(0, 0, 0, 10.0), best=(0, 0, 0, 10.0), edits_left=6, problems=[], constraint_violations=[],
+                   suspects=[], parts=[p1, p2], focus=[])
+        full = model.state(obs)
+        self.assertIn("Parts you may move", full)
+        unchanged = model.state(obs, prev_parts={"R1": p1, "R2": p2})
+        self.assertIn("Parts unchanged.", unchanged)
+        self.assertNotIn("R2 (5.0,6.0)", unchanged)
+        p1_moved = {**p1, "at": [1.5, 2.0]}
+        delta = model.state({**obs, "parts": [p1_moved, p2]}, prev_parts={"R1": p1, "R2": p2})
+        self.assertIn("Parts moved/changed:", delta)
+        self.assertIn("R1 (1.5,2.0)", delta)
+        self.assertNotIn("R2 (5.0,6.0)", delta)
+
+        out = self.dir / "inproc.png"
+        legend = render.render_to_png(str(self.src / "b.kicad_pcb"), str(out), {"target": "SIG", "blockers": ["GND"], "parts": ["C2"]})
+        self.assertIn("yellow box 1 = part C2", legend)
+        with Image.open(out) as im:
+            self.assertEqual(im.size, (640, 640))
 
 if __name__ == "__main__":
     unittest.main()

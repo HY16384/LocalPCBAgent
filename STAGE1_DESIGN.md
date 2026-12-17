@@ -832,3 +832,24 @@ Neither `/SW` nor `SDA/MOSI` is unlocked, and KRT takes as long. So the vias sta
 - Gemma → Scripted wins 2 of 3 boards again; Mover keeps `interface-near`.
 
 **Not done yet:** the comparison on more seeds and the held-out boards, longer runs, MiMo and Bonsai on the new picture, and thinking.
+
+## 9. Held-out Tasks (2026-12-18)
+
+Dev-board tuning is frozen at `d7fadb3`. The held-out boards were copied to `runs/heldout/` (originals untouched); `RP2350_80QFN_minimal`, a KiCad 7 file, was upgraded with `kicad-cli pcb upgrade` on the copy. Tasks are built by `scripts/m2_tasks.py` like the dev tasks, with one addition: a differential pair in a block gets a `diff_pair` rule taken from the designer's routing (the width and gap used most, the designer's uncoupled length + 2 mm, the designer's skew + 0.1 mm, the gap at least the clearance).
+
+| Task | Board | Parts, nets | Build | Start: open / errors (original) | Block cost, % of designer's | One KRT pass + DRC |
+|---|---|---|---|---|---|---|
+| `acoustic-buck-near` | 4-layer | 6, 5 | 96 s | 0 / 0 (0) | 158% | 21 s + 4 s |
+| `acoustic-buck-far` | 4-layer | 6, 5 | 110 s | 2 / 0 (0), both `GND` islands | 197% | 19 s + 4 s |
+| `rp2350-clock-near` | 2-layer | 7, 8 | 310 s | 2 / 2 (2), the USB pair | 158% | 5 s + 3 s |
+| `hat-charger-far` | 4-layer | 8, 6 | 253 s | 6 / 0 (0), `PMID` and `TS` open | 95% (incomplete) | 82 s + 9 s |
+| `power-gate-far` | 6-layer | 4, 4 | 374 s | 2 / 1 (1), `DT` and `GHC` open | 75% (incomplete) | 113 s + 6 s |
+
+No start adds a DRC error. Left out:
+
+- `hdmi-adapter`: no movable parts, and KRT cannot route any TMDS pair within the designer's 0.12 mm width and 0.15 mm gap, so the start has 8 of 13 nets open and no policy could separate.
+- `hat-charger-near`: placing the parts by Mover's rule caused hole-clearance errors, so 4 of 6 nets start open.
+- `hat-boost-far`: stopped after 35 minutes, because `R110` had no legal spot 2.5 mm away.
+- The first `power` block (bootstrap and GVDD capacitors): the designer locked copper on 79 of the board's 182 nets, including three of the block's, and the tools refuse to rip up locked copper. The block used has only unlocked nets.
+
+On `power` and `hat` one routing pass takes 1.5 to 2 minutes, so each policy gets only a few transactions there.

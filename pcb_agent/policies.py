@@ -9,20 +9,50 @@ class Scripted:
     def __init__(self, seed=0):
         self.tried, self.best = set(), None
 
+    def _try(self, row, how):
+        if (row["net"], how) in self.tried:
+            return None
+        if how in ("few vias", "with blockers few vias") and row.get("vias", 0) == 0:
+            return None
+        if how in ("with blockers", "with blockers few vias") and not row["blocking_nets"]:
+            return None
+        self.tried.add((row["net"], how))
+        if how == "with blockers few vias":
+            return "reroute_nets", {"nets": [row["net"], *row["blocking_nets"][:2]], "via_cost": 30}
+        if how == "with blockers":
+            return "reroute_nets", {"nets": [row["net"], *row["blocking_nets"][:2]]}
+        if how == "few vias":
+            return "reroute_net", {"net": row["net"], "via_cost": 30}
+        return "reroute_net", {"net": row["net"]}
+
     def act(self, obs):
         if obs["results"]:
             return "submit", {}
         if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
             unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:3] == self.best[:3] else set()
             self.best, self.tried = obs["best"], {t for t in self.tried if t[0] in unfinished}
-        for unfinished, how in [(True, "plain"), (True, "with blockers"), (True, "few vias"), (False, "plain"), (False, "few vias"), (False, "with blockers")]:
+        for unfinished, how in [(True, "plain"), (True, "with blockers")]:
             for row in (r for r in obs["suspects"] if r["open"] == unfinished):
-                if (row["net"], how) in self.tried or (how == "with blockers" and not row["blocking_nets"]):
-                    continue
-                self.tried.add((row["net"], how))
-                if how == "with blockers":
-                    return "reroute_nets", {"nets": [row["net"], *row["blocking_nets"][:2]]}
-                return "reroute_net", {"net": row["net"], **({"via_cost": 30} if how == "few vias" else {})}
+                if (call := self._try(row, how)):
+                    return call
+        via_rows = sorted(
+            (r for r in obs["suspects"] if not r["open"] and r.get("vias", 0) > 0),
+            key=lambda r: (
+                r.get("pads", 2) > 4,
+                r.get("ideal_mm", 999.0) / max(r.get("vias", 1), 1),
+                -r.get("vias", 0),
+                r["net"],
+            ),
+        )
+        for row in via_rows:
+            hows = ("few vias", "with blockers few vias") if row.get("pads", 2) > 4 else ("with blockers few vias", "few vias")
+            for how in hows:
+                if (call := self._try(row, how)):
+                    return call
+        for unfinished, how in [(False, "plain"), (False, "with blockers")]:
+            for row in (r for r in obs["suspects"] if r["open"] == unfinished):
+                if (call := self._try(row, how)):
+                    return call
         return "escalate", {"reason": "every suspect net has been tried without improvement"}
 
 

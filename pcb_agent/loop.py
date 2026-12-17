@@ -63,13 +63,15 @@ class Harness:
             names = dict.fromkeys(w.split(" of ", 1)[1] for w in row["in_the_way"] if " of " in w)
             row["blocking_nets"] = [n for n in names if n in nets]
             row["in_the_way"] = [w + " (locked)" * (" of " in w and w.split(" of ", 1)[1] not in nets) for w in row["in_the_way"]]
+            row["blocking_parts"] = self.tools.corridor_parts(row["net"])
         # One suspect is described in full and drawn: the worst one not routed in the last transaction. So an open net comes back every other time.
         recent = {n for h in self.history[-1:] for r in h["edits"] for n in [r["args"].get("net"), *(r["args"].get("nets") or [])] if isinstance(n, str)}
         focus = [self.tools.describe_net(s["net"]) for s in sorted(suspects[:10], key=lambda s: s["net"] in recent)[:1]]
         return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.allowed_bbox,  history=self.history[-10:],
                     focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
                     problems=problems(self.tools.known, self.start_drc), constraint_violations=self.broken(), suspects=suspects[:10],
-                    parts=self.tools.describe_parts(), nets=sorted(nets), movable=sorted(r for r in b.poses if scope.can_move(r)),
+                    crossings=self.tools.crossings(), parts=self.tools.describe_parts(), nets=sorted(nets),
+                    movable=sorted(r for r in b.poses if scope.can_move(r)),
                     edits_left=self.limits.max_edits - self.edits, results=self.results)
 
     def restore(self, snap):
