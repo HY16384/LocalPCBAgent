@@ -801,4 +801,34 @@ One seed, three boards, 5 minutes each: Gemma with pictures or Random for 3.5 mi
 
 **Fix:** an open zone pad of a moved part is first joined in Python, with a straight track on the pad's layer to copper of its net within 3 mm, or else to one new through via beside the pad, offered only where the outline of a pour of that net lies on another layer; one DRC confirms it. This works for any pour net and any number of layers (blind and buried vias are left out), and the track is at least the net class's width, because the score leaves pour nets out and would not see a thin neck. Only if that finds no way, KRT routes the net, and its work is kept only if it removes no zone copper. New items it puts outside `allowed_bbox` are dropped, and a DRC checks that the pad is still joined. Otherwise the pad stays open and the move is kept, with the net in `maybe_open`, instead of being refused. Replays on `interface-near`: on Gemma's board both refused moves (`C15`, and `C14`/`C15`/`C17`/`C21`) now go through, with `C15.2` left open (it sits under `U1.12` on the other layer, boxed in by `+1V8` and `LPn` tracks). From the original board, the 3 pull-ups followed by `C15` give **0 / 0 / 0 / 1206.9**, the first board on this task with nothing open: KRT's path to `C15.2` is kept and one via it added at (12.8, 28.2) is dropped.
 
+**Removing bare stitching vias does not help (tested, not adopted).** Inside `allowed_bbox` there are 45, 45 and 40 pour vias with no track on them (`interface-near`, `interface-far`, `charger-near`). Removing them all adds open connections on every board (4 → 5, 1 → 6, 1 → 3): many hold pieces of the pour together. Removing them one at a time and keeping a removal only when the DRC finds no new open leaves 3, 6 and 2 in place (`runs/m2/strip/`). On those boards, one transaction each, against the original:
+
+| Replay | With the vias | Without |
+|---|---|---|
+| charger-near: reroute `/SW` | 1 / 940.7 | 1 / 940.7 |
+| charger-near: reroute `/SW`, `/PMID`, `/SNS` | **1 / 932.1** | 1 / 935.8 |
+| interface-far: reroute `SDA/MOSI` (via cost 100) | 1 / 1154.5 | 1 / 1154.5 |
+| interface-far: reroute `SDA/MOSI`, `SCL/MCLK` | 1 / 1154.7 | 1 / 1154.7 |
+| interface-near: `place_group` of the 3 pull-ups | **1 / 1206.9** | 3 / 1193.1 |
+| interface-near: `place_group` of 4 capacitors | 5 / 1216.9 | 4 / 1214.3 |
+| Mover, 2 min: charger-near / interface-far / interface-near | 1 / 939.3, 1 / 1154.8, **2 / 1176.4** | 1 / 938.9, 1 / 1154.8, 2 / 1208.5 |
+
+Neither `/SW` nor `SDA/MOSI` is unlocked, and KRT takes as long. So the vias stay, and nothing is put back at the end.
+
+**Review fixes before the next run.** The check that a pad is still open now matches whole part names, so pad 1 of `C1` no longer matches an open pad 1 of `C15`. A tap is refused on any DRC error the board did not already have (except starved thermals), anywhere along the tap, instead of only errors within a via's width of its ends. The KRT fallback has its own fast test. Rerouting nearby nets with a move, switched off since the hybrid replays, is removed. The 3 pull-ups followed by `C15` still give 0 / 0 / 0 / 1206.9.
+
+**Run after the fixes** (same setup as the first run with the new tools: pictures only, three boards, seed 1; `runs/m2/cmp-table-7.txt`). Final scores, with the earlier run in brackets:
+
+| Board | Gemma 3.5 min → Scripted 1.5 min | Random 3.5 min → Scripted 1.5 min | Mover 5 min |
+|---|---|---|---|
+| interface-near | 1 / 1157.8 (2 / 1222.1) | 2 / 1234.2 (3 / 1173.0) | **1 / 1131.9** (1 / 1132.6) |
+| interface-far | **1 / 1126.5** (1 / 1126.5) | 1 / 1136.8 (1 / 1136.8) | 1 / 1147.3 (1 / 1147.3) |
+| charger-near | **1 / 925.2** (1 / 925.2) | 1 / 930.7 (1 / 930.7) | 1 / 929.5 (1 / 937.5) |
+
+- No refused edits for Gemma, no DRC errors, no failed finish.
+- On `interface-near` Gemma's first edit was one `place_group` of six parts (`R14`, `R15`, `R16`, `R18`, `R19`, `R20`): 4 open to 1 in 38 s. It then moved `C15`, `C14` and `C21` one at a time; the `C14` move left a `GND` pad open (kept, not refused) and was not the best board.
+- Gemma's transactions took 35 to 80 s (model 15 to 41 s, edit 16 to 52 s), against 100 to 160 s before.
+- `interface-far` and `charger-near` repeat the earlier run's moves and scores, so the changes did not affect them; `/SW` and `SDA/MOSI` are still open everywhere.
+- Gemma → Scripted wins 2 of 3 boards again; Mover keeps `interface-near`.
+
 **Not done yet:** the comparison on more seeds and the held-out boards, longer runs, MiMo and Bonsai on the new picture, and thinking.

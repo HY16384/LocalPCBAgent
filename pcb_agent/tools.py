@@ -30,7 +30,6 @@ def _schema(description, required, **properties):
 SNAP_MM, NEAR_MM = 3, 7   # how far from the requested spot a part may end up: a plain move, and place_near
 TRIES = 3   # free-looking spots to try before giving up
 RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
-NEIGHBOURS, NEIGHBOUR_MM = 0, 1.5   # other nets rerouted with a move: at most this many, with copper this close to a moved part's courtyard.
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
 TAP_MM = 3   # how far a zone pad's own track may reach for copper of its net
@@ -324,7 +323,7 @@ class Tools:
 
     def _poses(self, moves, route):
         """Move parts as one edit: (ref, dx, dy, turn, radius) each. All their tracks are lifted first, and a part that has not moved yet
-        is left out of the search for the others' free spots, so parts can swap places. Then their nets and a few nets near them are routed together."""
+        is left out of the search for the others' free spots, so parts can swap places. Then their nets are routed together."""
         b, refs, one = self.board, [m[0] for m in moves], len(moves) == 1
         for ref, dx, dy, angle, _ in moves:
             if ref not in b.poses:
@@ -374,42 +373,37 @@ class Tools:
                 base = s.board.text
             if not one:
                 d = self._hits(s, refs)
-            near = self._neighbours(self._areas(b, refs) + self._areas(s.board, refs), nets, s.board) if route else []
-            placed, incomplete = s.board.text, False
-            if near:   # first with the nearby nets ripped up too; if anything then stays open, again without them
-                s.write(s.board.without([c for c in s.board.copper if c.net in near]))
-                if self._route(s, sorted(signal) + near) or any(b.length(n) and not s.board.length(n) for n in near):
-                    s.write(placed)
-                    near = []
-            if route and not near:
-                incomplete = self._route(s, sorted(signal))
+            incomplete = self._route(s, sorted(signal)) if route else False
             # A zone pad left open gets its own via to the pour. KRT is not used for it, because it reworks the whole net, all over the board.
             # Zone pads are always reconnected: the scope seldom lets a policy do that itself.
             # The DRC at the end of the transaction counts what is open. Until then, go by the router's own report.
             still = sorted(signal) if incomplete else []
             loose = {(m[2], m[1], m[3]) for u in d["unconnected_items"] for i in u["items"]
                      if (m := re.search(r"[Pp]ad (\S+) \[(.+?)\] of (\S+)", i["description"])) and m[2] in zone and m[3] in refs}
-            if untapped := sorted({n for n, name, ref in sorted(loose) if not self._tap(s, n, name, ref)}):
-                # No straight way out: KRT may find a path, but its work counts only if it removes no zone copper and stays in the area.
-                # Otherwise the pad is left open instead of refusing the move.
-                before = s.board
-                open_ = self._route(s, untapped)
-                new, lost = s.board.counts() - before.counts(), before.counts() - s.board.counts()
-                if far := [c for c in s.board.copper if _key(c) in new and not all(map(self.scope.inside, c.points))]:   # KRT also mended GND elsewhere: drop that part
-                    s.write(s.board.without(far))
-                    open_ = any(f"ad {name} [{n}] of {ref}" in i["description"] for u in self._drc(s)["unconnected_items"] for i in u["items"]
-                                for n, name, ref in loose if n in untapped)
-                if any(k[0] in before.zone_nets for k in lost) or open_ and far:
-                    s.write(before.text)
-                    open_ = True
-                still += untapped if open_ else []
+            if (untapped := [p for p in sorted(loose) if not self._tap(s, *p)]) and self._mend(s, untapped):
+                still += sorted({n for n, *_ in untapped})   # left open rather than refusing the move
             if route:
-                self._kept(s, sorted(signal) + near)
-            result = self._accept(s, nets | signal | set(near), set(refs), stripped)
+                self._kept(s, sorted(signal))
+            result = self._accept(s, nets | signal, set(refs), stripped)
         still += [n for n in sorted(signal) if n not in still and len(self.board.pads[n]) > 1 and not self.board.length(n)]
         at = {r: [*self.board.poses[r][:2], self.board.poses[r][2]] for r in refs}
-        return {**result, "now_at": at[refs[0]] if one else at, "maybe_open": still, "was_at": {r: list(b.poses[r][:2]) for r in refs},
-                **({"also_rerouted": near} if near else {})}
+        return {**result, "now_at": at[refs[0]] if one else at, "maybe_open": still, "was_at": {r: list(b.poses[r][:2]) for r in refs}}
+
+    def _mend(self, s, pads):
+        """Let KRT route the nets of open zone pads (net, pad, ref) that no tap could join. KRT reworks the whole net, so its work counts only if
+        it removes no zone copper; new items outside allowed_bbox are dropped, and the pads must then still be joined. Otherwise the board
+        is left as it was. True if the pads stay open."""
+        before = s.board
+        still = self._route(s, sorted({n for n, *_ in pads}))
+        new, lost = s.board.counts() - before.counts(), before.counts() - s.board.counts()
+        if far := [c for c in s.board.copper if _key(c) in new and not all(map(self.scope.inside, c.points))]:
+            s.write(s.board.without(far))
+            d = self._drc(s)
+            still = any(_open_pad(d, *p) for p in pads)
+        if any(k[0] in before.zone_nets for k in lost) or still and far:
+            s.write(before.text)
+            still = True
+        return still
 
     def _tap(self, s, net, name, ref):
         """Join a zone pad to its pour as a designer would: a short track on the pad's layer to copper of the net that is already there,
@@ -451,10 +445,9 @@ class Tools:
                     f'\t(segment (start {pad.x} {pad.y}) (end {v[0]} {v[1]}) (width {w}) (layer "{layer}") (net "{net}") (uuid "{uuid.uuid4()}"))\n' +
                     (f'\t(via (at {v[0]} {v[1]}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n' if via else "") + ")\n")
             d = self._drc(s)
-            joined = not any(f"ad {name} [{net}] of {ref}" in i["description"] for u in d["unconnected_items"] for i in u["items"])
-            hit = any(e["severity"] == "error" and any("pos" in i and math.dist((i["pos"]["x"], i["pos"]["y"]), q) < size for i in e["items"] for q in (v, pad[3:5]))
-                      for e in d["violations"])
-            if joined and not hit:
+            new = errors(d) - errors(self.known)   # anywhere along the tap, and not errors the board had already
+            del new["starved_thermal"]
+            if not _open_pad(d, net, name, ref) and not new:
                 return True
         s.write(start)
         return False
@@ -500,24 +493,6 @@ class Tools:
         if hit:
             raise Rejected(f"{', '.join(refs)} would hit existing tracks there: {dict(hit)}")
         return d
-
-    def _areas(self, board, refs, at=None):
-        """A circle (x, y, r) around each part's courtyard, at `at` or where it sits on `board`."""
-        out = []
-        for r in refs:
-            y = board.yards.get(r) or self.board.yards.get(r)
-            out.append((*(at or {}).get(r, board.poses[r][:2]), (math.hypot(y.w, y.h) / 2 if y else 1) + NEIGHBOUR_MM))
-        return out
-
-    def _neighbours(self, areas, own, board=None):
-        """Editable signal nets with copper in these areas, most copper first: their detours around a part's old spot, or its new one.
-        Shared rails and pairs stay unless a moved part is on them."""
-        b = board or self.board
-        locked = {c.net for c in b.copper if c.locked}
-        found = collections.Counter(c.net for c in b.copper if c.net and c.net not in own and c.net not in locked and c.net not in b.zone_nets
-                                    and self.scope.can_route(c.net) and 1 < len(b.pads.get(c.net, ())) <= RAIL_PADS and not self._partner(c.net)
-                                    and any(point_to_track(a[:2], c) <= a[2] for a in areas))
-        return [n for n, _ in found.most_common(NEIGHBOURS)]
 
     def _routable(self, nets):
         if not nets or isinstance(nets, str):
@@ -683,6 +658,12 @@ def _shape(b, ref, want, angle):
         dx, dy = _turned(p, (x, y), angle)
         return p._replace(x=want[0] + dx, y=want[1] + dy, angle=p.angle + angle)
     return [move(p) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref == ref], b.yards.get(ref) and move(b.yards[ref])
+
+
+def _open_pad(d, net, name, ref):
+    """Whether the DRC lists this pad as open. Whole names only: pad 1 of C1 is not pad 1 of C15."""
+    said = re.compile(rf"[Pp]ad {re.escape(name)} \[{re.escape(net)}\] of {re.escape(ref)}(?![\w-])")
+    return any(said.search(i["description"]) for u in d["unconnected_items"] for i in u["items"])
 
 
 def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), placed=(), tries=TRIES, among=None):

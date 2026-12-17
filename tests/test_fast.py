@@ -13,7 +13,7 @@ from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
 from pcb_agent.spec import Classes, DiffPair, NetWidth, Scope, Spec
-from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, too_narrow
+from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, _open_pad, too_narrow
 
 
 def part(ref, x, net1, net2):
@@ -320,6 +320,29 @@ class Fast(unittest.TestCase):
                 self.assertLess(new[1].points[0][0], -1.5)
             if not want:
                 self.assertEqual(new, [])
+
+    def test_mend(self):
+        """KRT's route for a pad no tap could join: its items outside the area are dropped if the pad stays joined;
+        if it removed pour copper, or the pad is open without the far items, the board stays as it was. Pad names match whole."""
+        d = lambda *refs: {"unconnected_items": [{"items": [{"description": f"Pad 1 [GND] of {r} on F.Cu"}]} for r in refs], "violations": []}
+        self.assertEqual((_open_pad(d("C15"), "GND", "1", "C1"), _open_pad(d("C1"), "GND", "1", "C1")), (False, True))
+        near, far = track("GND", -1, 0, -1, 3), '(via (at 20 20) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))'
+        old = '(via (at -3 3) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))'
+        for adds, drops, after, open_, kept in (([near, far], False, d(), False, [near]),   # far via dropped, the rest kept
+                                                 ([near], True, d(), True, []),             # pour copper removed: all undone
+                                                 ([near, far], False, d("U"), True, [])):    # open without the far via: all undone
+            (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))', part("U", 0, "GND", "SIG"), old,
+                                                                           '(zone (net "GND") (layer "B.Cu"))']) + ")")
+            t = Tools(self.src, Spec(scope=Scope(allowed_bbox=[-5, -5, 5, 5])))
+
+            def route(self, s, nets):
+                text = s.board.text.replace(old, "") if drops else s.board.text
+                s.write(text[:text.rstrip().rfind(")")] + "\n".join(adds) + ")")
+                return False
+            with t._scratch() as s, mock.patch.object(Tools, "_route", route), mock.patch.object(Tools, "_drc", lambda *_: after):
+                self.assertEqual(t._mend(s, [("GND", "1", "U")]), open_)
+                gnd = sorted(c.points for c in s.board.copper if c.net == "GND")
+            self.assertEqual(gnd, sorted([((-3.0, 3.0),)] + [((-1.0, 0.0), (-1.0, 3.0))] * len(kept)))
 
     def test_render(self):
         """The picture command runs, prints its legend and refuses unknown nets."""

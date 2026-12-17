@@ -225,3 +225,6 @@ __marimo__/
 # Local PCB agent
 third_party/
 runs/
+
+# macOS
+.DS_Store

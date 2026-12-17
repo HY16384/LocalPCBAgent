@@ -177,16 +177,14 @@ class Harness:
         return "submit", changed, spent
 
     def finish_moves(self, n, spent):
-        """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first,
-        then a few nets near the moved parts' old and new spots. False if a net stays without tracks."""
-        b, t = self.tools.board, self.tools
+        """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first.
+        False if a net stays without tracks."""
+        b = self.tools.board
         moves = [r for r in self.results if r["ok"] and r["args"].get("route") is False]
         left = {net for r in moves for net in r["maybe_open"] if net not in b.zone_nets and not b.length(net)}
         if not left:
             return True
-        was = {ref: at for r in moves for ref, at in (r.get("was_at") or {}).items() if ref in b.poses}
-        near = t._neighbours(t._areas(b, was) + t._areas(b, was, was), left | {net for ref in was for net in b.nets_of(ref)}) if was else []
-        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net)) + near}
+        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net))}
         self.tools.ms.clear()
         began = time.monotonic()
         try:
