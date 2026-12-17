@@ -1,6 +1,7 @@
 """Edit tools. Every edit is atomic: it is built and verified on a scratch copy, then replaces the board."""
 import collections
 import contextlib
+import functools
 import itertools
 import json
 import math
@@ -8,9 +9,10 @@ import re
 import subprocess
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
-from .board import Board, Copper, changed_nets, moved, outline, overlap, pad_to_track, point_to_track, top_blocks, track_length
+from .board import Board, Copper, changed_nets, inside, key as _key, moved, overlap, pad_to_track, point_to_track, top_blocks, track_length
 from .evaluate import drc, errors
 from .krt import krt, pattern
 from .project import board_file, copy_project
@@ -31,6 +33,7 @@ RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
 NEIGHBOURS, NEIGHBOUR_MM = 0, 1.5   # other nets rerouted with a move: at most this many, with copper this close to a moved part's courtyard.
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
+TAP_MM = 3   # how far a zone pad's own track may reach for copper of its net
 AVOID_COST = 10   # layer cost multiplier behind avoid_layer
 RAILS_LAST = True   # route shared rails after the other nets, not first: better in both group replays on interface-near, the same in four others
 _NUM, _STR = {"type": "number"}, {"type": "string"}
@@ -51,8 +54,8 @@ SCHEMAS = {
                           pad={**_STR, "description": "The other part's pad, such as U1.21."}, angle=_ANGLE, route=_ROUTE),
     "place_at": _schema("Place a part's centre at x, y in mm, as read from the picture. If that overlaps something, it goes to the nearest free spot within 3 mm.", ["ref", "x", "y"],
                         ref=_STR, x=_NUM, y=_NUM, angle=_ANGLE, route=_ROUTE),
-    "place_group": _schema("Move 2 to 4 parts as one edit. They are lifted together, so one may take another's place. Each move gives a pad to sit at, as in place_near, or x and y, as in place_at.", ["moves"],
-                           moves={"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "required": ["ref"], "properties": dict(
+    "place_group": _schema("Move 2 to 6 parts as one edit. They are lifted together, so one may take another's place. Each move gives a pad to sit at, as in place_near, or x and y, as in place_at.", ["moves"],
+                           moves={"type": "array", "minItems": 2, "maxItems": 6, "items": {"type": "object", "required": ["ref"], "properties": dict(
                                ref=_STR, pad={**_STR, "description": "A pad of a part that does not move."}, x=_NUM, y=_NUM, angle=_ANGLE)}}, route=_ROUTE),
     "move_component": _schema("Move a part by dx, dy in mm. If it would overlap something there, it goes to the nearest free spot within 3 mm.", ["ref", "dx", "dy"], ref=_STR, dx=_NUM, dy=_NUM, route=_ROUTE),
     "rotate_component": _schema("Rotate a part by an angle in degrees.", ["ref", "angle"], ref=_STR, angle=_NUM, route=_ROUTE),
@@ -270,27 +273,8 @@ class Tools:
         plan = [m for m in plan if m[1] or m[2] or m[3] % 360]   # a part already there just stays
         if not plan:
             raise Rejected("every part is already there")
-        if not route or len(plan) < 2:
-            return self._poses(plan, route)
-        # The first part placed may take the spot a later one needs, so also try the reverse order and keep the better board.
-        # ponytail: two orders of up to 4! possible; more would cost a routing pass each
-        start, tried = self.board.text, []
-        for order in (plan, plan[::-1]):
-            try:
-                result = self._poses(order, route)
-                cost = sum(v["length_mm"][1] + 7.5 * v["vias"][1] for v in result["nets"].values())
-                tried.append(((len(result["maybe_open"]), round(cost, 1)), self.board.text, result))
-            except Rejected as e:
-                tried.append((None, None, e))
-            self.pcb.write_text(start)
-            self.reload()
-        done = sorted((t for t in tried if t[0]), key=lambda t: t[0])
-        if not done:
-            raise tried[0][2]
-        _, text, result = done[0]
-        self.pcb.write_text(text)
-        self.reload()
-        return {**result, "order": list(result["now_at"])}   # the order used
+        result = self._poses(plan, route)
+        return {**result, "order": list(result["now_at"])} if len(plan) > 1 else result   # the order used
 
     def _at(self, ref, x, y, angle):
         if ref not in self.board.poses:
@@ -358,6 +342,9 @@ class Tools:
         with self._scratch() as s:
             base = b.without(self._unlocked(signal) + stripped)
             s.write(base)
+            if not one:   # the first part placed may take the spot a later one needs
+                moves = self._order(s.board, moves, signal)
+                refs = [m[0] for m in moves]
             for i, (ref, dx, dy, angle, radius) in enumerate(moves):
                 x, y, rot, _ = b.poses[ref]
                 spots = _free_spots(s.board, ref, (x + dx, y + dy), angle, radius, signal, self.classes, self.scope, set(refs[i + 1:]))
@@ -396,12 +383,26 @@ class Tools:
                     near = []
             if route and not near:
                 incomplete = self._route(s, sorted(signal))
-            # Zone nets on which this part has no open pad are left out, because KRT would try to mend the rest of the net.
+            # A zone pad left open gets its own via to the pour. KRT is not used for it, because it reworks the whole net, all over the board.
             # Zone pads are always reconnected: the scope seldom lets a policy do that itself.
             # The DRC at the end of the transaction counts what is open. Until then, go by the router's own report.
             still = sorted(signal) if incomplete else []
-            loose = sorted(n for n in zone if any(f"[{n}] of {r} " in i["description"] for r in refs for u in d["unconnected_items"] for i in u["items"]))
-            still += loose if self._route(s, loose) else []
+            loose = {(m[2], m[1], m[3]) for u in d["unconnected_items"] for i in u["items"]
+                     if (m := re.search(r"[Pp]ad (\S+) \[(.+?)\] of (\S+)", i["description"])) and m[2] in zone and m[3] in refs}
+            if untapped := sorted({n for n, name, ref in sorted(loose) if not self._tap(s, n, name, ref)}):
+                # No straight way out: KRT may find a path, but its work counts only if it removes no zone copper and stays in the area.
+                # Otherwise the pad is left open instead of refusing the move.
+                before = s.board
+                open_ = self._route(s, untapped)
+                new, lost = s.board.counts() - before.counts(), before.counts() - s.board.counts()
+                if far := [c for c in s.board.copper if _key(c) in new and not all(map(self.scope.inside, c.points))]:   # KRT also mended GND elsewhere: drop that part
+                    s.write(s.board.without(far))
+                    open_ = any(f"ad {name} [{n}] of {ref}" in i["description"] for u in self._drc(s)["unconnected_items"] for i in u["items"]
+                                for n, name, ref in loose if n in untapped)
+                if any(k[0] in before.zone_nets for k in lost) or open_ and far:
+                    s.write(before.text)
+                    open_ = True
+                still += untapped if open_ else []
             if route:
                 self._kept(s, sorted(signal) + near)
             result = self._accept(s, nets | signal | set(near), set(refs), stripped)
@@ -409,6 +410,86 @@ class Tools:
         at = {r: [*self.board.poses[r][:2], self.board.poses[r][2]] for r in refs}
         return {**result, "now_at": at[refs[0]] if one else at, "maybe_open": still, "was_at": {r: list(b.poses[r][:2]) for r in refs},
                 **({"also_rerouted": near} if near else {})}
+
+    def _tap(self, s, net, name, ref):
+        """Join a zone pad to its pour as a designer would: a short track on the pad's layer to copper of the net that is already there,
+        or else to one new through via beside the pad, where a pour of the net lies on another layer. True if the DRC then finds the pad joined.
+        Any pour net on any number of layers. The track is at least the net class's width, so a power pour gets no thin neck.
+        ponytail: straight tracks only, to points within TAP_MM or a via at 8 directions and two distances; at most 2 DRCs.
+        Pours count by their outline, not their fill, so a via may still land in a gap of the fill: the DRC catches that. No blind or buried vias."""
+        b = s.board
+        pad = next(p for p in b.pads[net] if p.ref == ref and p.name == name)
+        size, drill = self.classes.via(net)
+        w, gap = self.classes.width(net) or .25, self.classes.clearance(net)
+        layer = next((l for l in pad.layers if l.endswith(".Cu") and l != "*.Cu"), "F.Cu")
+        reach = math.hypot(pad.w, pad.h) / 2
+        under = [pts for n, layers, pts in b.pours if n == net and set(layers) - {layer}]   # what a new via could reach
+        ring = [(v, True) for r in (reach + size / 2 + gap, reach + size / 2 + gap + .5) for a in (math.radians(k * 45 + pad.angle) for k in range(8))
+                for v in [(pad.x + r * math.cos(a), pad.y + r * math.sin(a))] if any(inside(v, pts) for pts in under)]
+        there = [(q, False) for c in b.copper if c.net == net and (c.kind == "via" or c.layer == layer) for q in c.points
+                 if reach < math.dist(q, pad[3:5]) < TAP_MM and not any(o.ref == ref and o.covers(q) for o in b.pads[net])]
+        others = [p for ps in [*b.pads.values(), b.loose] for p in ps if p.net != net]
+        on = lambda p: layer in p.layers or "*.Cu" in p.layers
+
+        def clear(v, via):
+            line = Copper(None, net, "segment", (pad[3:5], v), None, layer, w, False)
+            n = max(2, math.ceil(math.dist(v, pad[3:5]) / .1))
+            along = [(pad.x + (v[0] - pad.x) * i / n, pad.y + (v[1] - pad.y) * i / n) for i in range(n + 1)]
+            if not self.scope.inside(v) or any(p.ref != ref and on(p) and pad_to_track(p, line) < w / 2 + gap for p in others):
+                return False
+            if any(c.net != net and (c.kind == "via" or c.layer == layer) and point_to_track(q, c) < c.size / 2 + w / 2 + max(gap, self.classes.clearance(c.net))
+                   for c in b.copper for q in along):
+                return False
+            hole = Copper(None, net, "via", (v,), None, None, size, False)
+            return not via or (all(point_to_track(v, e) > size / 2 + .3 for e in self._edges(b))
+                               and not any(c.net != net and point_to_track(v, c) < c.size / 2 + size / 2 + max(gap, self.classes.clearance(c.net)) for c in b.copper)
+                               and all(pad_to_track(p, hole) >= size / 2 + gap for p in others))
+        start = b.text
+        for v, via in [m for m in sorted(ring + there, key=lambda m: (m[1], math.dist(m[0], pad[3:5]))) if clear(*m)][:2]:
+            v = tuple(round(c, 4) for c in v)
+            s.write(start[:start.rstrip().rfind(")")] +
+                    f'\t(segment (start {pad.x} {pad.y}) (end {v[0]} {v[1]}) (width {w}) (layer "{layer}") (net "{net}") (uuid "{uuid.uuid4()}"))\n' +
+                    (f'\t(via (at {v[0]} {v[1]}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n' if via else "") + ")\n")
+            d = self._drc(s)
+            joined = not any(f"ad {name} [{net}] of {ref}" in i["description"] for u in d["unconnected_items"] for i in u["items"])
+            hit = any(e["severity"] == "error" and any("pos" in i and math.dist((i["pos"]["x"], i["pos"]["y"]), q) < size for i in e["items"] for q in (v, pad[3:5]))
+                      for e in d["violations"])
+            if joined and not hit:
+                return True
+        s.write(start)
+        return False
+
+    def _edges(self, b):
+        return [Copper(None, "", "edge", uv, None, None, 0, False) for uv in b.edges]
+
+    def _order(self, b, moves, own):
+        """The order of moves whose first free spots lie nearest to where each part was asked, tried on the lifted board without placing or routing.
+        Depth first, nearest spot first, so the first full order is the greedy one and the bound cuts most of the others short."""
+        refs, memo, best = {m[0] for m in moves}, {}, [math.inf, moves]
+
+        def spot(m, placed):
+            key = (m[0], frozenset(placed))
+            if key not in memo:
+                ref, dx, dy, angle, radius = m
+                x, y = b.poses[ref][:2]
+                want = (x + dx, y + dy)
+                find = functools.partial(_free_spots, b, ref, want, angle, radius, own, self.classes, self.scope, refs - {ref})
+                if m not in memo:   # the nearest places free of what stays, searched once; then only those are checked against the parts placed so far
+                    memo[m] = [q for q in find(tries=12) if angle % 360 or math.dist(q, (x, y)) >= .05]
+                spots = (find(placed, 1, memo[m]) or find(placed, 2)) if placed else memo[m]
+                spots = [q for q in spots if angle % 360 or math.dist(q, (x, y)) >= .05]
+                memo[key] = (spots[0], math.dist(spots[0], want)) if spots else (None, 100)   # no spot costs more than any distance
+            return memo[key]
+
+        def search(done, placed, cost):
+            if cost >= best[0]:
+                return
+            if len(done) == len(moves):
+                best[:] = cost, done
+            for (at, d), m in sorted(((spot(m, placed), m) for m in moves if m not in done), key=lambda k: k[0][1]):
+                search(done + [m], placed + ((m[0], at, m[3]),) * bool(at), cost + d)
+        search([], (), 0)
+        return best[1]
 
     def _hits(self, s, refs):
         """DRC on the scratch board; refuse new errors that name a moved part."""
@@ -560,8 +641,7 @@ class Tools:
         extra_nets, extra_refs = changed_nets(a, b) - nets, moved(a, b) - refs
         if extra_nets or extra_refs:
             raise Rejected(f"the router changed items outside the request: {sorted(extra_nets)[:5]} {sorted(extra_refs)[:5]}")
-        key = lambda c: (c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size)
-        lost = a.counts() - b.counts() - collections.Counter(map(key, stripped))
+        lost = a.counts() - b.counts() - collections.Counter(map(_key, stripped))
         lost = {k[0] for k in lost} & a.zone_nets
         if lost:
             raise Rejected(f"the router removed zone-net copper elsewhere on {sorted(lost)}")
@@ -595,44 +675,52 @@ def _turned(pad, centre, angle):
     return dx * math.cos(a) + dy * math.sin(a), -dx * math.sin(a) + dy * math.cos(a)
 
 
-def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=()):
-    """Up to TRIES places near `want` where the part touches no other part, no track that stays and no board edge, nearest first and 1 mm apart.
-    Parts in `ignore` are about to move away and do not count."""
+def _shape(b, ref, want, angle):
+    """The part's pads and courtyard box with its centre at `want`, turned by `angle`."""
     x, y = b.poses[ref][:2]
-    pads = []
-    for p in (p for ps in [*b.pads.values(), b.loose] for p in ps if p.ref == ref):
+
+    def move(p):
         dx, dy = _turned(p, (x, y), angle)
-        pads.append(p._replace(x=want[0] + dx, y=want[1] + dy, angle=p.angle + angle))
+        return p._replace(x=want[0] + dx, y=want[1] + dy, angle=p.angle + angle)
+    return [move(p) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref == ref], b.yards.get(ref) and move(b.yards[ref])
+
+
+def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), placed=(), tries=TRIES, among=None):
+    """Up to `tries` places near `want` where the part touches no other part, no track that stays and no board edge, nearest first and 1 mm apart.
+    Parts in `ignore` are about to move away and do not count. `placed` holds (ref, centre, turn) of parts put elsewhere in a plan
+    that is only being tried out; their refs belong in `ignore` too, so only their new places count. `among`: check only these places."""
+    x, y = b.poses[ref][:2]
+    pads, yard = _shape(b, ref, want, angle)
+    shapes = [_shape(b, *m) for m in placed]
     reach = radius + max(math.dist(want, p[3:5]) + math.hypot(p.w, p.h) / 2 for p in pads) + 1
     side = {l for p in pads for l in p.layers}
     tracks = [(c, c.size / 2, classes.clearance(c.net)) for c in b.copper if c.net not in own and (c.kind == "via" or c.layer in side or "*.Cu" in side)
               and point_to_track(want, c) < reach]
-    for q in (q for ps in [*b.pads.values(), b.loose] for q in ps if q.ref != ref and q.ref not in ignore and math.dist(want, q[3:5]) < reach + math.hypot(q.w, q.h) / 2 and (side & {*q.layers} or "*.Cu" in side or "*.Cu" in q.layers)):
+    stay = [q for ps in [*b.pads.values(), b.loose] for q in ps if q.ref != ref and q.ref not in ignore] + [q for s in shapes for q in s[0]]
+    for q in (q for q in stay if math.dist(want, q[3:5]) < reach + math.hypot(q.w, q.h) / 2 and (side & {*q.layers} or "*.Cu" in side or "*.Cu" in q.layers)):
         a, half = math.radians(q.angle), min(q.w, q.h) / 2   # a pad as a thick track along its long side
         (u, v), long = ((math.cos(a), -math.sin(a)) if q.w >= q.h else (math.sin(a), math.cos(a))), abs(q.w - q.h) / 2
         tracks.append((Copper(None, q.net, "pad", ((q.x - u * long, q.y - v * long), (q.x + u * long, q.y + v * long)), None, None, 0, False), half, classes.clearance(q.net or "")))
-    edge = [uv for way in outline(b) for uv in zip(way, way[1:])]
+    edge = b.edges
     tracks += [(Copper(None, "", "edge", uv, None, None, 0, False), 0, .2) for uv in edge]
     beyond = lambda at: sum((v > at[1]) != (n > at[1]) and at[0] < u + (at[1] - v) * (m - u) / (n - v) for (u, v), (m, n) in edge) % 2   # edges crossed on the way out
-    yard = b.yards.get(ref)
     if yard:
-        dx, dy = _turned(yard, (x, y), angle)
-        yard = yard._replace(x=want[0] + dx, y=want[1] + dy, angle=yard.angle + angle)
-        others = [o for r, o in b.yards.items() if r != ref and r not in ignore and o.layers == yard.layers]
+        others = [o for o in [*(o for r, o in b.yards.items() if r != ref and r not in ignore), *(s[1] for s in shapes if s[1])] if o.layers == yard.layers and math.dist(want, o[3:5]) < reach + math.hypot(o.w, o.h)]
     steps = [i * .25 for i in range(-round(radius / .25), round(radius / .25) + 1)]
     out = []
-    for dx, dy in sorted(((u, v) for u in steps for v in steps if math.hypot(u, v) <= radius), key=lambda d: math.hypot(*d)):
+    grid = sorted(((u, v) for u in steps for v in steps if math.hypot(u, v) <= radius), key=lambda d: math.hypot(*d))
+    for dx, dy in grid if among is None else [(u - want[0], v - want[1]) for u, v in among]:
         at = (want[0] + dx, want[1] + dy)
         if any(math.dist(at, o) < 1 for o in out):
             continue
         if yard and any(overlap(yard._replace(x=yard.x + dx, y=yard.y + dy), o) for o in others):
             continue
-        here = [p._replace(x=p.x + dx, y=p.y + dy) for p in pads]
-        if beyond(at) != beyond((x, y)) or not all(scope.inside((p.x, p.y)) for p in here):
+        here = [(p._replace(x=p.x + dx, y=p.y + dy), classes.clearance(p.net or "")) for p in pads]
+        if beyond(at) != beyond((x, y)) or not all(scope.inside((p.x, p.y)) for p, _ in here):
             continue
-        if all(c.net == p.net and c.kind not in ("pad", "edge") or pad_to_track(p, c) >= half + .8 * max(gap, classes.clearance(p.net or "")) for p in here for c, half, gap in tracks):
+        if all(c.net == p.net and c.kind not in ("pad", "edge") or pad_to_track(p, c) >= half + .8 * max(gap, mine) for p, mine in here for c, half, gap in tracks):
             out.append(at)
-            if len(out) == TRIES:
+            if len(out) == tries:
                 break
     return out
 

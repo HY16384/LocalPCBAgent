@@ -27,7 +27,7 @@ How to fix things:
 - If another net is in the way, use reroute_nets with your net first and the blocker after it: only those two or three, because one bad net undoes the whole edit. If a part is in the way, move the part. You cannot reroute what is marked (locked).
 - via_cost 30 makes the router avoid vias; a higher value does no more. avoid_layer keeps it off a layer where it can.
 - If a pour is split, a track cuts it at that place. Reroute the net of that track with avoid_layer set to the pour's layer, or move a part so the track takes another way.
-- When parts are in each other's way, move 2 to 4 of them as one edit with place_group, for example moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}]. One may take another's place. Their nets are rerouted together.
+- When parts are in each other's way, move 2 to 6 of them as one edit with place_group, for example moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}]. One may take another's place. Their nets are rerouted together.
 - Never repeat an edit that did not help. If a reroute changes nothing, the same call never will: use a high via_cost, or move a part."""
 MODEL_TOOLS = ("place_near", "place_at", "place_group", "reroute_nets")   # these cover the others, and a model mixes up similar names
 ZOOMS = 2   # pictures between two edits: left alone, a model can spend a whole transaction looking

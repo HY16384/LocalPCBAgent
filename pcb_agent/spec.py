@@ -168,6 +168,7 @@ class Classes:
         s = data.get("net_settings") or {}
         self.width_of = {c["name"]: c.get("track_width") for c in s.get("classes") or []}
         self.clearance_of = {c["name"]: c.get("clearance") for c in s.get("classes") or []}
+        self.via_of = {c["name"]: (c["via_diameter"], c["via_drill"]) for c in s.get("classes") or [] if c.get("via_diameter")}
         self.priority = {c["name"]: c.get("priority", 0) for c in s.get("classes") or []}
         self.patterns = [(p["pattern"], p["netclass"]) for p in s.get("netclass_patterns") or []]
         self.assigned = s.get("netclass_assignments") or {}
@@ -179,6 +180,10 @@ class Classes:
 
     def clearance(self, net):
         return self._value(net, self.clearance_of) or 0
+
+    def via(self, net):
+        """(diameter, drill) of the net class's via."""
+        return self._value(net, self.via_of) or (.6, .3)
 
     def _value(self, net, table):
         # ponytail: wildcard patterns only. KiCad also accepts regular expressions; add them if a project uses one.

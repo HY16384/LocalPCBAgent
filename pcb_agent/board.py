@@ -1,5 +1,6 @@
 """Independent .kicad_pcb reader and copper remover. It deliberately shares no code with the router it checks."""
 import collections
+import functools
 import math
 import re
 from pathlib import Path
@@ -55,12 +56,18 @@ class Pad(collections.namedtuple("Pad", "ref name net x y w h angle layers")):
 Copper = collections.namedtuple("Copper", "span net kind points mid layer size locked")
 
 
+def key(c):
+    """A copper item without its place in the file, so boards can be compared."""
+    return c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size
+
+
 class Board:
     def __init__(self, path):
         self.text = Path(path).read_text()
         self.copper, self.poses = [], {}
         self.yards = {}   # ref: its courtyard as a box, in the form of a pad
         self.zone_nets, self.pads, self.loose = set(), collections.defaultdict(list), []   # loose: pads without a net
+        self.pours = []   # (net, layers, outline points) of each pour
         t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
         self.thickness = float(t[1]) if t else 1.6
         names, nodes = {}, []
@@ -89,6 +96,9 @@ class Board:
                 name = (val(n, "net_name") or [net(n)])[0]
                 if name and not teardrop and not kids(n, "keepout"):
                     self.zone_nets.add(name)
+                    for poly in kids(n, "polygon"):
+                        pts = [(float(x[1]), float(x[2])) for x in kids(kids(poly, "pts")[0], "xy")]
+                        self.pours.append((name, val(n, "layers") or val(n, "layer") or [], pts))
             elif n[0] == "footprint":
                 self._footprint(n, net)
 
@@ -139,9 +149,14 @@ class Board:
                 break
         return sum(w * l for w, l in by.items()) / total, by.most_common(1)[0][0], narrow
 
+    @functools.cached_property
+    def edges(self):
+        """The board edge as line pieces, read once per board."""
+        return [uv for way in outline(self) for uv in zip(way, way[1:])]
+
     def counts(self):
         """Copper as a multiset, ignoring file order and track direction."""
-        return collections.Counter((c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size) for c in self.copper)
+        return collections.Counter(map(key, self.copper))
 
     def without(self, doomed):
         text = self.text
@@ -230,6 +245,12 @@ def outline(b):
                 at = [(a, c), (e, c), (e, f), (a, f), (a, c)]
             if n[0] in ("gr_line", "gr_arc", "gr_rect"):
                 yield at
+
+
+def inside(pt, poly):
+    """Whether a point lies inside a closed outline, by the edges crossed on the way out."""
+    x, y = pt
+    return sum((v > y) != (n > y) and x < u + (y - v) * (m - u) / (n - v) for (u, v), (m, n) in zip(poly, poly[1:] + poly[:1])) % 2 == 1
 
 
 def overlap(p, q):

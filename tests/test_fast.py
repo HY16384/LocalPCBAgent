@@ -280,24 +280,46 @@ class Fast(unittest.TestCase):
         dx, dy, turn = t._near("R1", "U1.1", None)   # R1's A pad lands on U1.1 at x = -1, its V pad at x = -3, away from U1
         self.assertEqual((round(dx, 3), round(dy, 3), turn), (-12.0, 0.0, 0))   # the old rule turned it 180°, onto U1.2 of the same rail
 
-    def test_group_tries_both_orders(self):
-        """place_group keeps the order that leaves fewer nets open, and a refused order does not stop the other."""
-        t, seen = Tools(self.src), []
+    def test_group_order(self):
+        """A part that could go elsewhere is placed after the one that has only one spot, whatever order the moves were given in."""
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))',
+                                                                       part("A", 0, "P", "Q"), part("B", 40, "S", "T")]) + ")")
+        t = Tools(self.src)
+        a, b = ("A", 20, 0, 0, 7), ("B", -20, 0, 0, .5)   # both want x = 20; B may move only 0.5 mm
+        self.assertEqual([m[0] for m in t._order(t.board, [a, b], set())], ["B", "A"])
+        self.assertEqual([m[0] for m in t._order(t.board, [b, a], set())], ["B", "A"])
+        free = ("B", -10, 0, 0, 1)   # no clash: the given order stays
+        self.assertEqual([m[0] for m in t._order(t.board, [a, free], set())], ["A", "B"])
 
-        def poses(self, plan, route):
-            first = plan[0][0]
-            seen.append(first)
-            if first == "J1":
-                raise Rejected("no spot")
-            self.pcb.write_text(self.board.text.replace("(at 10 0)", f"(at 11 {len(seen)})"))
-            self.reload()
-            return {"changed": True, "nets": {"SIG": {"length_mm": [10, 9], "vias": [0, 0]}}, "maybe_open": ["SIG"] if first == "C2" else [], "now_at": {r: [0, 0, 0] for r, *_ in plan}}
-        with mock.patch.object(Tools, "_poses", poses):
-            r = t.call("place_group", {"moves": [{"ref": "C2", "x": 12, "y": 1}, {"ref": "R1", "x": 31, "y": 1}]})
-            self.assertEqual((seen, r["maybe_open"], t.board.poses["C2"][:2]), (["C2", "R1"], [], (11.0, 2.0)))   # the board of the second try
-            seen.clear()
-            r = t.call("place_group", {"moves": [{"ref": "R1", "x": 31, "y": 1}, {"ref": "J1", "x": 22, "y": 1}]})
-            self.assertEqual((seen, r["maybe_open"]), (["R1", "J1"], []))
+    def test_tap(self):
+        """A zone pad left open gets a short track to its net's via nearby, or else its own via into a pour of the net on another layer;
+        if the DRC still finds it open, nothing is added."""
+        via = '(via (at -1 2) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "GND"))'
+        pour = lambda layer, x0, x1: f'(zone (net "GND") (layer "{layer}") (polygon (pts (xy {x0} -5) (xy {x1} -5) (xy {x1} 5) (xy {x0} 5))))'
+        two, four = '(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))', '(layers\n  (0 "F.Cu" signal)\n  (4 "In1.Cu" signal)\n  (6 "In2.Cu" signal)\n  (2 "B.Cu" signal))'
+        joined, still = {"unconnected_items": [], "violations": []}, {"unconnected_items": [{"items": [{"description": "Pad 1 [GND] of U"}]}], "violations": []}
+        wall = track("SIG", -3, 1, 0, 1)   # between the pad and the via at (-1, 2)
+        for layers, extra, d, want in ((two, [via, pour("B.Cu", -5, 5)], joined, "track"),
+                                       (two, [via, wall, pour("B.Cu", -5, 5)], joined, "via"),
+                                       (four, [pour("In1.Cu", -5, -1.5)], joined, "via left"),   # the inner pour lies only left of x = -1.5
+                                       (two, [wall, pour("F.Cu", -5, 5)], joined, None),         # no pour on another layer: no via
+                                       (two, [via, pour("B.Cu", -5, 5)], still, None)):
+            (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join([layers, part("U", 0, "GND", "SIG"), *extra]) + ")")
+            t = Tools(self.src)
+            with t._scratch() as s, mock.patch.object(Tools, "_drc", lambda *_: d):
+                ok = t._tap(s, "GND", "1", "U")
+                new = [c for c in s.board.copper if c.net == "GND" and c.points != ((-1.0, 2.0),)]
+            self.assertEqual(ok, bool(want), (layers[-30:], extra, want))
+            if want == "track":   # straight down to the via at (-1, 2)
+                self.assertEqual([(c.kind, c.points) for c in new], [("segment", ((-1.0, 0.0), (-1.0, 2.0)))])
+            if want == "via":   # the SIG track at y = 1 is in the way, so a new via goes beside the pad instead
+                self.assertEqual([c.kind for c in new], ["segment", "via"])
+                self.assertLess(new[1].points[0][1], 1)
+            if want == "via left":
+                self.assertEqual([c.kind for c in new], ["segment", "via"])
+                self.assertLess(new[1].points[0][0], -1.5)
+            if not want:
+                self.assertEqual(new, [])
 
     def test_render(self):
         """The picture command runs, prints its legend and refuses unknown nets."""
