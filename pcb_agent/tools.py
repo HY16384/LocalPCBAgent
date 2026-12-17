@@ -27,23 +27,33 @@ def _schema(description, required, **properties):
 
 SNAP_MM, NEAR_MM = 3, 7   # how far from the requested spot a part may end up: a plain move, and place_near
 TRIES = 3   # free-looking spots to try before giving up
+RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
+NEIGHBOURS, NEIGHBOUR_MM = 0, 1.5   # other nets rerouted with a move: at most this many, with copper this close to a moved part's courtyard.
+# ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
+STUB_MM = 2   # less track than this on a net is a stub, not a route
+AVOID_COST = 10   # layer cost multiplier behind avoid_layer
+RAILS_LAST = True   # route shared rails after the other nets, not first: better in both group replays on interface-near, the same in four others
 _NUM, _STR = {"type": "number"}, {"type": "string"}
 _ANGLE = {**_NUM, "description": "Final rotation of the part in degrees."}
 _ROUTE = {"type": "boolean", "description": "Default true: reroute its nets now. false: leave them open, which is faster when placing several parts before routing."}
 _VIA = {**_NUM, "description": "Cost of one via in mm of track, 0 to 1000. Default 7.5."}
 _LAYERS = {"type": "object", "additionalProperties": _NUM, "description": "Cost multiplier per copper layer, e.g. {\"B.Cu\": 3}. -1 forbids a layer."}
+_AVOID = {**_STR, "description": "A copper layer the route should stay off where it can, such as B.Cu."}
 # What a model is told about each tool, and what its arguments are checked against.
 SCHEMAS = {
     "reroute_net": _schema("Remove a signal net's tracks and route it again. On a zone (plane) net, only reconnect its open pads.", ["net"], net=_STR,
-                           via_cost=_VIA, layer_costs=_LAYERS,
+                           via_cost=_VIA, layer_costs=_LAYERS, avoid_layer=_AVOID,
                            waypoints={"type": "array", "items": {"type": "array", "items": _NUM, "minItems": 2, "maxItems": 2}, "description": "Points [x, y] in mm that the route should pass."}),
     "reroute_nets": _schema("Remove one or more nets and route them again in the order given, as one edit. The way past a blocker: list your net first, then the net in its way.", ["nets"],
-                            nets={"type": "array", "items": _STR, "minItems": 1}, via_cost=_VIA, layer_costs=_LAYERS),
+                            nets={"type": "array", "items": _STR, "minItems": 1}, via_cost=_VIA, layer_costs=_LAYERS, avoid_layer=_AVOID),
     "rip_up_nets": _schema("Remove all tracks of these signal nets. They stay open until you reroute them.", ["nets"], nets={"type": "array", "items": _STR}),
     "place_near": _schema("Place a part as close as possible to a pad it connects to, in the nearest free spot. It is turned to suit unless angle is given.", ["ref", "pad"], ref=_STR,
                           pad={**_STR, "description": "The other part's pad, such as U1.21."}, angle=_ANGLE, route=_ROUTE),
     "place_at": _schema("Place a part's centre at x, y in mm, as read from the picture. If that overlaps something, it goes to the nearest free spot within 3 mm.", ["ref", "x", "y"],
                         ref=_STR, x=_NUM, y=_NUM, angle=_ANGLE, route=_ROUTE),
+    "place_group": _schema("Move 2 to 4 parts as one edit. They are lifted together, so one may take another's place. Each move gives a pad to sit at, as in place_near, or x and y, as in place_at.", ["moves"],
+                           moves={"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "required": ["ref"], "properties": dict(
+                               ref=_STR, pad={**_STR, "description": "A pad of a part that does not move."}, x=_NUM, y=_NUM, angle=_ANGLE)}}, route=_ROUTE),
     "move_component": _schema("Move a part by dx, dy in mm. If it would overlap something there, it goes to the nearest free spot within 3 mm.", ["ref", "dx", "dy"], ref=_STR, dx=_NUM, dy=_NUM, route=_ROUTE),
     "rotate_component": _schema("Rotate a part by an angle in degrees.", ["ref", "angle"], ref=_STR, angle=_NUM, route=_ROUTE),
 }
@@ -89,7 +99,8 @@ class Tools:
     def call(self, name, args):
         if name not in SCHEMAS:
             raise Rejected(f"unknown tool {name!r}")
-        args = {k: v for k, v in args.items() if v is not None}   # models often send null for "not given"
+        args = {k: [{a: b for a, b in i.items() if b is not None} if isinstance(i, dict) else i for i in v] if isinstance(v, list) else v
+                for k, v in args.items() if v is not None}   # models often send null for "not given"
         check_args(args, SCHEMAS[name]["parameters"])
         return getattr(self, name)(**args)
 
@@ -165,11 +176,11 @@ class Tools:
             s.write(s.board.without(self._unlocked(nets)))
             return self._accept(s, set(nets))
 
-    def reroute_net(self, net, layer_costs=None, via_cost=None, waypoints=None):
+    def reroute_net(self, net, layer_costs=None, via_cost=None, waypoints=None, avoid_layer=None):
         """via_cost is in mm of track. layer_costs maps copper layer names to multipliers; -1 forbids a layer."""
         nets = [net] + ([p] if (p := self._partner(net)) else [])
         self._routable(nets)
-        options = self._costs(via_cost, layer_costs)
+        options = self._costs(via_cost, layer_costs, avoid_layer)
         if net in self.board.zone_nets:
             if options or waypoints:
                 raise Rejected("a zone net can only have its open pads reconnected, so it takes no options")
@@ -184,6 +195,7 @@ class Tools:
             incomplete = self._route(s, nets, "--force-reroute", *options, *(["--guide-corridor", "--guide-corridor-layer", guide] if guide else []))
             if guide:
                 s.write(_without_layer(s.board.text, guide))
+            self._kept(s, nets)
             result = self._accept(s, set(nets))
         # The router's view of the requested nets only. The DRC at the end of the transaction is what counts.
         result["incomplete"] = incomplete or not all(any(c.net == n for c in self.board.copper) for n in nets)
@@ -192,25 +204,34 @@ class Tools:
             result["waypoint_miss_mm"] = [round(min((point_to_track(w, c) for c in tracks), default=math.inf), 2) for w in waypoints]
         return result
 
-    def reroute_nets(self, nets, via_cost=None, layer_costs=None):
+    def reroute_nets(self, nets, via_cost=None, layer_costs=None, avoid_layer=None):
         """Rip up all of them first, so an earlier net can use the space of a later one."""
         self._routable(nets)
         nets = list(dict.fromkeys(m for n in nets for m in (n, self._partner(n)) if m))
         self._routable(nets)
         if zone := sorted(set(nets) & self.board.zone_nets):
             raise Rejected(f"zone nets are never ripped up: {zone}")
-        options = self._costs(via_cost, layer_costs)
+        options = self._costs(via_cost, layer_costs, avoid_layer)
         with self._scratch() as s:
             s.write(s.board.without(self._unlocked(nets)))
             incomplete = False
             kind = lambda n: (self._width(n), self._neck(n), self._partner(n) in nets)
             for _, run in itertools.groupby(nets, kind):   # one router call per run of nets with the same width
                 incomplete |= self._route(s, list(run), "--ordering", "original", *options)
+            self._kept(s, nets)
             result = self._accept(s, set(nets))
         result["incomplete"] = incomplete or not all(any(c.net == n for c in self.board.copper) for n in nets)
         return result
 
-    def _costs(self, via_cost, layer_costs):
+    def _kept(self, s, nets):
+        """A routed net that the router left with no track at all would only be worse: refuse the edit instead.
+        ponytail: a net with under STUB_MM of track may lose it, because that is a dead stub on an open net; count connections if this misjudges."""
+        if lost := [n for n in nets if self.board.length(n) > STUB_MM and not s.board.length(n)]:
+            raise Rejected(f"the router could not reconnect {', '.join(lost)}; the board is unchanged")
+
+    def _costs(self, via_cost, layer_costs, avoid_layer=None):
+        if avoid_layer:
+            layer_costs = {**(layer_costs or {}), avoid_layer: AVOID_COST}
         options = []
         if via_cost is not None:
             if not 0 <= via_cost <= 1000:
@@ -227,12 +248,58 @@ class Tools:
         return self._pose(ref, dx, dy, 0, route)
 
     def place_at(self, ref, x, y, angle=None, route=True):
+        return self._pose(ref, *self._at(ref, x, y, angle), route)
+
+    def place_near(self, ref, pad, angle=None, route=True):
+        return self._pose(ref, *self._near(ref, pad, angle), route, NEAR_MM)
+
+    def place_group(self, moves, route=True):
+        refs = [m["ref"] for m in moves]
+        if len(set(refs)) < len(refs):
+            raise Rejected("each part may be named only once")
+        plan = []
+        for m in moves:
+            if "pad" in m:
+                if m["pad"].rsplit(".", 1)[0] in refs:
+                    raise Rejected(f"{m['pad']} is on a part that moves too; give a pad of a part that stays")
+                plan.append((m["ref"], *self._near(m["ref"], m["pad"], m.get("angle")), NEAR_MM))
+            elif "x" in m and "y" in m:
+                plan.append((m["ref"], *self._at(m["ref"], m["x"], m["y"], m.get("angle")), SNAP_MM))
+            else:
+                raise Rejected(f"the move of {m['ref']} needs a pad, or x and y")
+        plan = [m for m in plan if m[1] or m[2] or m[3] % 360]   # a part already there just stays
+        if not plan:
+            raise Rejected("every part is already there")
+        if not route or len(plan) < 2:
+            return self._poses(plan, route)
+        # The first part placed may take the spot a later one needs, so also try the reverse order and keep the better board.
+        # ponytail: two orders of up to 4! possible; more would cost a routing pass each
+        start, tried = self.board.text, []
+        for order in (plan, plan[::-1]):
+            try:
+                result = self._poses(order, route)
+                cost = sum(v["length_mm"][1] + 7.5 * v["vias"][1] for v in result["nets"].values())
+                tried.append(((len(result["maybe_open"]), round(cost, 1)), self.board.text, result))
+            except Rejected as e:
+                tried.append((None, None, e))
+            self.pcb.write_text(start)
+            self.reload()
+        done = sorted((t for t in tried if t[0]), key=lambda t: t[0])
+        if not done:
+            raise tried[0][2]
+        _, text, result = done[0]
+        self.pcb.write_text(text)
+        self.reload()
+        return {**result, "order": list(result["now_at"])}   # the order used
+
+    def _at(self, ref, x, y, angle):
         if ref not in self.board.poses:
             raise Rejected(f"unknown part {ref!r}")
         x0, y0, rot, _ = self.board.poses[ref]
-        return self._pose(ref, x - x0, y - y0, 0 if angle is None else angle - rot, route)
+        return x - x0, y - y0, 0 if angle is None else angle - rot
 
-    def place_near(self, ref, pad, angle=None, route=True):
+    def _near(self, ref, pad, angle):
+        """The move that puts the part's pad on the given net next to that pad: (dx, dy, turn)."""
         b = self.board
         there = next((p for ps in b.pads.values() for p in ps if f"{p.ref}.{p.name}" == pad and p.ref != ref), None)
         if not there:
@@ -248,14 +315,20 @@ class Tools:
             dx, dy = _turned(mine, (x0, y0), turn) if mine else (0, 0)
             return there.x - dx, there.y - dy
 
-        def reach(turn):   # total distance to its other connections; ties go to the turn that points the part away from the target's own part
+        linked = [p for p in own.values() if fixed.get(p.net)]
+        signal = [p for p in linked if len(b.pads[p.net]) <= RAIL_PADS] or linked   # a shared rail can be reached anywhere, so it decides nothing
+        rail = [p for p in linked if p not in signal]
+        hub = b.poses[there.ref][:2]
+
+        def reach(turn):   # distance to its signal connections; then rail pads facing away from the target's part, then the whole part pointing away
             cx, cy = centre(turn)
             at = {p.name: (cx + dx, cy + dy) for p in own.values() for dx, dy in [_turned(p, (x0, y0), turn)]}
-            far = sum(min(math.dist(at[p.name], q[3:5]) for q in fixed[p.net]) for p in own.values() if fixed.get(p.net))
-            return round(far, 2), -round(math.dist((cx, cy), b.poses[there.ref][:2]), 2), turn
+            far = sum(min(math.dist(at[p.name], q[3:5]) for q in fixed[p.net]) for p in signal)
+            out = sum(math.dist(at[p.name], hub) for p in rail)
+            return round(far, 2), -round(out, 2), -round(math.dist((cx, cy), hub), 2), turn
         turn = min((0, 90, 180, 270), key=reach) if angle is None else angle - rot
         x, y = centre(turn)
-        return self._pose(ref, x - x0, y - y0, turn, route, NEAR_MM)
+        return x - x0, y - y0, turn
 
     def rotate_component(self, ref, angle, route=True):
         return self._pose(ref, 0, 0, angle, route)
@@ -263,57 +336,107 @@ class Tools:
     # --- shared steps ---
 
     def _pose(self, ref, dx, dy, angle, route, radius=SNAP_MM):
-        b = self.board
-        if ref not in b.poses:
-            raise Rejected(f"unknown part {ref!r}")
-        if not self.scope.can_move(ref):
-            raise Rejected(f"{ref} may not be moved")
-        if not (dx or dy or angle % 360):
-            raise Rejected("the move is zero")
-        nets = b.nets_of(ref)
+        return self._poses([(ref, dx, dy, angle, radius)], route)
+
+    def _poses(self, moves, route):
+        """Move parts as one edit: (ref, dx, dy, turn, radius) each. All their tracks are lifted first, and a part that has not moved yet
+        is left out of the search for the others' free spots, so parts can swap places. Then their nets and a few nets near them are routed together."""
+        b, refs, one = self.board, [m[0] for m in moves], len(moves) == 1
+        for ref, dx, dy, angle, _ in moves:
+            if ref not in b.poses:
+                raise Rejected(f"unknown part {ref!r}")
+            if not self.scope.can_move(ref):
+                raise Rejected(f"{ref} may not be moved")
+            if not (dx or dy or angle % 360):
+                raise Rejected("the move is zero")
+        nets = set().union(*map(b.nets_of, refs))
         zone, signal = nets & b.zone_nets, nets - b.zone_nets
         signal |= {p for n in signal if (p := self._partner(n))}
         if signal:
             self._routable(signal)
+        stripped = list({c.span: c for r in refs for c in b.local_zone_copper(r)}.values())
         with self._scratch() as s:
-            lifted = b.without(self._unlocked(signal) + b.local_zone_copper(ref))
-            x, y, rot, _ = b.poses[ref]
-            s.write(lifted)
-            spots = _free_spots(s.board, ref, (x + dx, y + dy), angle, radius, signal, self.classes, self.scope)
-            spots = [q for q in spots if angle % 360 or math.dist(q, (x, y)) >= .05]
-            if not spots:
-                raise Rejected(f"no free spot for {ref} within {radius} mm of there")
-            for i, (nx, ny) in enumerate(spots):
-                try:
-                    s.write(lifted)
-                    self._run(s, "py_placer/place_pose.py", "set", ref, round(nx, 4), round(ny, 4),
-                              "--rot", (rot + angle) % 360, "--allow-routed", "--snap", "--radius", 1)   # the search takes outlines as boxes
-                    to = list(s.board.poses[ref][:2])
-                    if not angle % 360 and math.dist(to, (x, y)) < .05:
-                        raise Rejected(f"{ref} is already in the nearest free spot")
-                    if any(not self.scope.inside((p.x, p.y)) for ps in s.board.pads.values() for p in ps if p.ref == ref):
-                        raise Rejected(f"{ref} would leave allowed_bbox")
-                    # place_pose does not check pads against existing tracks. Clear hits are found here; KiCad judges the rest.
-                    if sure := _on_tracks(s.board, ref, signal, self.classes):
-                        raise Rejected(f"{ref} would sit on existing tracks of {', '.join(sure[:3])}")
-                    d = self._drc(s)
-                    hit = errors(d, ref) - errors(self.known, ref)
-                    del hit["starved_thermal"]   # its zone copper is not reconnected yet; the final DRC still counts this
-                    if hit:
-                        raise Rejected(f"{ref} would hit existing tracks there: {dict(hit)}")
-                    break
-                except Rejected:
-                    if i == len(spots) - 1:
-                        raise
+            base = b.without(self._unlocked(signal) + stripped)
+            s.write(base)
+            for i, (ref, dx, dy, angle, radius) in enumerate(moves):
+                x, y, rot, _ = b.poses[ref]
+                spots = _free_spots(s.board, ref, (x + dx, y + dy), angle, radius, signal, self.classes, self.scope, set(refs[i + 1:]))
+                spots = [q for q in spots if angle % 360 or math.dist(q, (x, y)) >= .05]
+                if not spots:
+                    raise Rejected(f"no free spot for {ref} within {radius} mm of there")
+                for k, (nx, ny) in enumerate(spots):
+                    try:
+                        s.write(base)
+                        # One part: the search takes outlines as boxes, so let KRT snap. Several: the ones still to move may overlap for now; the DRC below judges the end result.
+                        self._run(s, "py_placer/place_pose.py", "set", ref, round(nx, 4), round(ny, 4), "--rot", (rot + angle) % 360, "--allow-routed",
+                                  *(["--snap", "--radius", 1] if one else ["--force"]))
+                        to = list(s.board.poses[ref][:2])
+                        if not angle % 360 and math.dist(to, (x, y)) < .05:
+                            raise Rejected(f"{ref} is already in the nearest free spot")
+                        if any(not self.scope.inside((p.x, p.y)) for ps in s.board.pads.values() for p in ps if p.ref == ref):
+                            raise Rejected(f"{ref} would leave allowed_bbox")
+                        # place_pose does not check pads against existing tracks. Clear hits are found here; KiCad judges the rest.
+                        if sure := _on_tracks(s.board, ref, signal, self.classes):
+                            raise Rejected(f"{ref} would sit on existing tracks of {', '.join(sure[:3])}")
+                        if one:
+                            d = self._hits(s, refs)
+                        break
+                    except Rejected:
+                        if k == len(spots) - 1:
+                            raise
+                base = s.board.text
+            if not one:
+                d = self._hits(s, refs)
+            near = self._neighbours(self._areas(b, refs) + self._areas(s.board, refs), nets, s.board) if route else []
+            placed, incomplete = s.board.text, False
+            if near:   # first with the nearby nets ripped up too; if anything then stays open, again without them
+                s.write(s.board.without([c for c in s.board.copper if c.net in near]))
+                if self._route(s, sorted(signal) + near) or any(b.length(n) and not s.board.length(n) for n in near):
+                    s.write(placed)
+                    near = []
+            if route and not near:
+                incomplete = self._route(s, sorted(signal))
             # Zone nets on which this part has no open pad are left out, because KRT would try to mend the rest of the net.
             # Zone pads are always reconnected: the scope seldom lets a policy do that itself.
             # The DRC at the end of the transaction counts what is open. Until then, go by the router's own report.
-            still = [] if not route or not self._route(s, sorted(signal)) else sorted(signal)
-            loose = sorted(n for n in zone if any(f"[{n}] of {ref} " in i["description"] for u in d["unconnected_items"] for i in u["items"]))
+            still = sorted(signal) if incomplete else []
+            loose = sorted(n for n in zone if any(f"[{n}] of {r} " in i["description"] for r in refs for u in d["unconnected_items"] for i in u["items"]))
             still += loose if self._route(s, loose) else []
-            result = self._accept(s, nets | signal, {ref}, b.local_zone_copper(ref))
+            if route:
+                self._kept(s, sorted(signal) + near)
+            result = self._accept(s, nets | signal | set(near), set(refs), stripped)
         still += [n for n in sorted(signal) if n not in still and len(self.board.pads[n]) > 1 and not self.board.length(n)]
-        return {**result, "now_at": [*to, self.board.poses[ref][2]], "maybe_open": still}
+        at = {r: [*self.board.poses[r][:2], self.board.poses[r][2]] for r in refs}
+        return {**result, "now_at": at[refs[0]] if one else at, "maybe_open": still, "was_at": {r: list(b.poses[r][:2]) for r in refs},
+                **({"also_rerouted": near} if near else {})}
+
+    def _hits(self, s, refs):
+        """DRC on the scratch board; refuse new errors that name a moved part."""
+        d, hit = self._drc(s), collections.Counter()
+        for r in refs:
+            hit += errors(d, r) - errors(self.known, r)
+        del hit["starved_thermal"]   # its zone copper is not reconnected yet; the final DRC still counts this
+        if hit:
+            raise Rejected(f"{', '.join(refs)} would hit existing tracks there: {dict(hit)}")
+        return d
+
+    def _areas(self, board, refs, at=None):
+        """A circle (x, y, r) around each part's courtyard, at `at` or where it sits on `board`."""
+        out = []
+        for r in refs:
+            y = board.yards.get(r) or self.board.yards.get(r)
+            out.append((*(at or {}).get(r, board.poses[r][:2]), (math.hypot(y.w, y.h) / 2 if y else 1) + NEIGHBOUR_MM))
+        return out
+
+    def _neighbours(self, areas, own, board=None):
+        """Editable signal nets with copper in these areas, most copper first: their detours around a part's old spot, or its new one.
+        Shared rails and pairs stay unless a moved part is on them."""
+        b = board or self.board
+        locked = {c.net for c in b.copper if c.locked}
+        found = collections.Counter(c.net for c in b.copper if c.net and c.net not in own and c.net not in locked and c.net not in b.zone_nets
+                                    and self.scope.can_route(c.net) and 1 < len(b.pads.get(c.net, ())) <= RAIL_PADS and not self._partner(c.net)
+                                    and any(point_to_track(a[:2], c) <= a[2] for a in areas))
+        return [n for n, _ in found.most_common(NEIGHBOURS)]
 
     def _routable(self, nets):
         if not nets or isinstance(nets, str):
@@ -340,8 +463,8 @@ class Tools:
         # _accept rejects the result if the net ends up too narrow.
         jobs = [("py_router/route_diff.py", [n, p], self._width(n)) for n in pairs if n < (p := self._partner(n))]
         width = self._width
-        jobs += [("py_router/route.py", group, w) for (w, _), group in
-                 sorted(_grouped(rest, lambda n: (width(n), self._neck(n))).items(), key=lambda kv: -(kv[0][0] or 0))]
+        jobs += [("py_router/route.py", group, w) for (w, *_), group in
+                 sorted(_grouped(rest, lambda n: (width(n), self._neck(n), RAILS_LAST and len(self.board.pads[n]) > RAIL_PADS)).items(), key=lambda kv: (kv[0][2], -(kv[0][0] or 0)))]
         incomplete = False
         for script, group, w in jobs:
             if group:
@@ -472,8 +595,9 @@ def _turned(pad, centre, angle):
     return dx * math.cos(a) + dy * math.sin(a), -dx * math.sin(a) + dy * math.cos(a)
 
 
-def _free_spots(b, ref, want, angle, radius, own, classes, scope):
-    """Up to TRIES places near `want` where the part touches no other part, no track that stays and no board edge, nearest first and 1 mm apart."""
+def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=()):
+    """Up to TRIES places near `want` where the part touches no other part, no track that stays and no board edge, nearest first and 1 mm apart.
+    Parts in `ignore` are about to move away and do not count."""
     x, y = b.poses[ref][:2]
     pads = []
     for p in (p for ps in [*b.pads.values(), b.loose] for p in ps if p.ref == ref):
@@ -483,7 +607,7 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope):
     side = {l for p in pads for l in p.layers}
     tracks = [(c, c.size / 2, classes.clearance(c.net)) for c in b.copper if c.net not in own and (c.kind == "via" or c.layer in side or "*.Cu" in side)
               and point_to_track(want, c) < reach]
-    for q in (q for ps in [*b.pads.values(), b.loose] for q in ps if q.ref != ref and math.dist(want, q[3:5]) < reach + math.hypot(q.w, q.h) / 2 and (side & {*q.layers} or "*.Cu" in side or "*.Cu" in q.layers)):
+    for q in (q for ps in [*b.pads.values(), b.loose] for q in ps if q.ref != ref and q.ref not in ignore and math.dist(want, q[3:5]) < reach + math.hypot(q.w, q.h) / 2 and (side & {*q.layers} or "*.Cu" in side or "*.Cu" in q.layers)):
         a, half = math.radians(q.angle), min(q.w, q.h) / 2   # a pad as a thick track along its long side
         (u, v), long = ((math.cos(a), -math.sin(a)) if q.w >= q.h else (math.sin(a), math.cos(a))), abs(q.w - q.h) / 2
         tracks.append((Copper(None, q.net, "pad", ((q.x - u * long, q.y - v * long), (q.x + u * long, q.y + v * long)), None, None, 0, False), half, classes.clearance(q.net or "")))
@@ -494,7 +618,7 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope):
     if yard:
         dx, dy = _turned(yard, (x, y), angle)
         yard = yard._replace(x=want[0] + dx, y=want[1] + dy, angle=yard.angle + angle)
-        others = [o for r, o in b.yards.items() if r != ref and o.layers == yard.layers]
+        others = [o for r, o in b.yards.items() if r != ref and r not in ignore and o.layers == yard.layers]
     steps = [i * .25 for i in range(-round(radius / .25), round(radius / .25) + 1)]
     out = []
     for dx, dy in sorted(((u, v) for u in steps for v in steps if math.hypot(u, v) <= radius), key=lambda d: math.hypot(*d)):

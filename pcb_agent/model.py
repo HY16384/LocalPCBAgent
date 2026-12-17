@@ -23,11 +23,13 @@ Routing cost = mm of track + 7.5 per via. Only a score below the best one counts
 How to fix things:
 - Fix open nets first, then nets with a large excess: long detours and vias they do not need. Excess is a hint, not proof.
 - If a part is far from what it connects to, or on the wrong side, move it with place_near or place_at. Its nets are rerouted for you.
-- If another net is in the way, use reroute_nets with your net first and the blocker after it: only those two or three, because one bad net undoes the whole edit. If a part is in the way, move the part.
-- A high via_cost (20 to 50) makes the router avoid vias. layer_costs keeps it off a layer.
-- To move several parts together, use route=false on each, then reroute_nets with all their nets.
+- place_near crowds parts around one pad. When another part already sits at that pad, or a free area suits better, choose the spot yourself with place_at: x and y come from the pad positions below and the picture's grid.
+- If another net is in the way, use reroute_nets with your net first and the blocker after it: only those two or three, because one bad net undoes the whole edit. If a part is in the way, move the part. You cannot reroute what is marked (locked).
+- via_cost 30 makes the router avoid vias; a higher value does no more. avoid_layer keeps it off a layer where it can.
+- If a pour is split, a track cuts it at that place. Reroute the net of that track with avoid_layer set to the pour's layer, or move a part so the track takes another way.
+- When parts are in each other's way, move 2 to 4 of them as one edit with place_group, for example moves=[{"ref": "R1", "pad": "U1.2"}, {"ref": "R2", "pad": "U1.3"}]. One may take another's place. Their nets are rerouted together.
 - Never repeat an edit that did not help. If a reroute changes nothing, the same call never will: use a high via_cost, or move a part."""
-MODEL_TOOLS = ("place_near", "place_at", "reroute_nets")   # these cover the others, and a model mixes up similar names
+MODEL_TOOLS = ("place_near", "place_at", "place_group", "reroute_nets")   # these cover the others, and a model mixes up similar names
 ZOOMS = 2   # pictures between two edits: left alone, a model can spend a whole transaction looking
 FULL = 10_000   # tokens after which the conversation starts again
 CROP = {"type": "object", "required": ["target"], "properties": {
@@ -52,11 +54,13 @@ class BadReply(Exception):
     """The model answered, but not with a usable tool call."""
 
 
-def said(r):
+def said(r, suspects=()):
     """The result of an edit as the model reads it, with a way on if it led nowhere."""
     out = {k: v for k, v in r.items() if k not in ("tool", "args")}
     if r["tool"] == "reroute_nets" and (r.get("changed") is False or r.get("reason", "").startswith("already tried")):
-        out["hint"] = "The router has nothing better for this call. " + ("Move a part, or work on another net." if (r["args"].get("via_cost") or 0) >= 20 else "Try via_cost 30, or move a part.")
+        nets = r["args"].get("nets") or [None]
+        block = [n for s in suspects if s["net"] == nets[0] for n in s["blocking_nets"] if n not in nets][:3]
+        out["hint"] = "The router has nothing better for this call. " + (f"In the way of {nets[0]}: {', '.join(block)}. Reroute it together with one or two of them, {nets[0]} first. Or: " if block else "") + ("Move a part, or work on another net." if (r["args"].get("via_cost") or 0) >= 20 else "Try via_cost 30, or move a part.")
     return out
 
 
@@ -79,7 +83,7 @@ class Model:
             last = obs["results"][-1]
             if last["ok"] and last["changed"] and last["args"].get("route") is not False:
                 return "submit", {}   # one bad edit would hide a good one; self.waiting still names the edit, so its result goes out with the score
-            self._answer({**said(obs["results"][-1]), "edits_left": obs["edits_left"]})
+            self._answer({**said(obs["results"][-1], obs["suspects"]), "edits_left": obs["edits_left"]})
         else:
             if self.tokens > FULL or not self.messages or not obs["history"]:
                 # Between transactions the conversation goes on, because the server can only reuse what it has already read.
@@ -91,7 +95,7 @@ class Model:
                 if self.waiting in ("submit", "abandon"):
                     self._answer(outcome)
                 elif self.waiting:   # the loop submitted because the edits ran out
-                    self._answer({**said(last["edits"][-1]), **outcome})
+                    self._answer({**said(last["edits"][-1], obs["suspects"]), **outcome})
                 text = "Next transaction. " + state(obs)
             self.messages.append({"role": "user", "content": text})
             if self.images and obs["focus"]:

@@ -213,7 +213,26 @@ class Fast(unittest.TestCase):
             r = loop.Harness(self.src, self.dir / "run", loop.Limits(transactions=1), spec).run(Rip())
         self.assertEqual((r["best"][3], seen[0]["goal"]), (10.0, "Shorten SIG."))
         self.assertEqual(seen[0]["parts"], [])
-        self.assertEqual((seen[0]["problems"], seen[0]["nets"], seen[0]["movable"]), (["clearance: at 5"], ["SIG"], []))
+        self.assertEqual((seen[0]["problems"], seen[0]["nets"], seen[0]["movable"]), (["2 DRC errors were there from the start"], ["SIG"], []))
+
+    def test_problems(self):
+        """Every open connection is listed wherever it is, a split pour names its piece, and only errors the run added are spelled out."""
+        item = lambda text, x: {"description": text, "pos": {"x": x, "y": 0}}
+        error = lambda *items: {"type": "clearance", "severity": "error", "items": items}
+        was, gnd = error(item("Track [A] on F.Cu, length 1.0000 mm", 5), item("Pad 1 [B] of U1 on F.Cu", 5)), item("Zone 'G' [GND] on F.Cu and B.Cu, priority 0", 100)
+        now = error(item("Track [A] on F.Cu, length 2.0000 mm", 5), item("Pad 1 [B] of U1 on F.Cu", 5))
+        d = dict(violations=[now, now], cut_off=["the piece on F.Cu at x 1.0 to 2.0, y 3.0 to 4.0"], unconnected_items=[
+            {"items": [item("Track [/SW] on F.Cu, length 0.0515 mm", 1), item("Pad 2 [/SW] of C3 on F.Cu", 5)]}, {"items": [gnd, gnd]}])
+        self.assertEqual(evaluate.problems(d, {"violations": [was]}), [
+            "open: /SW: track on F.Cu at (1.0, 0.0) <-> C3.2 at (5.0, 0.0), 4.0 mm apart",
+            "open: the GND pour is split: the piece on F.Cu at x 1.0 to 2.0, y 3.0 to 4.0 is cut off from the rest",
+            "new clearance: Track [A] on F.Cu, length 2.0000 mm / Pad 1 [B] of U1 on F.Cu at (5.0, 0.0)",
+            "1 DRC errors were there from the start"])
+        fill = lambda *p: '(filled_polygon (layer "F.Cu") (pts ' + " ".join(f"(xy {x} {y})" for x, y in p) + "))"
+        box = lambda x, w: fill((x, 1), (x + w, 1), (x + w, 3), (x, 3))
+        (self.src / "b.kicad_pcb").write_text(BOARD.replace('(zone (net "GND") (layer "B.Cu"))', f'(zone (net "GND") (layer "F.Cu") {box(0, 2)} {box(4, 3)} {box(10, 20)})'))
+        with mock.patch.object(evaluate, "drc", lambda *a, **k: None):   # the via at (1, 2) joins the first piece
+            self.assertEqual(evaluate.cut_off(self.src / "b.kicad_pcb"), ["the piece on F.Cu at x 4.0 to 7.0, y 1.0 to 3.0"])
 
     def test_parts_and_mover(self):
         t = Tools(self.src, Spec(Scope(allowed_refs=["C2"])))
@@ -238,13 +257,47 @@ class Fast(unittest.TestCase):
             routed.append((nets, options, [n for n in ("SIG",) if s.board.length(n)]))
             return False
         with mock.patch.object(Tools, "_route", route):
-            self.assertTrue(t.call("reroute_nets", {"nets": ["X(1)", "SIG"], "via_cost": 20})["incomplete"])
+            with self.assertRaisesRegex(Rejected, "could not reconnect SIG"):   # a routed net left with no track at all
+                t.call("reroute_nets", {"nets": ["X(1)", "SIG"], "via_cost": 20})
         how = ("--ordering", "original", "--via-cost", 200)
         self.assertEqual(routed, [(["X(1)"], how, []), (["SIG"], how, [])])   # SIG is ripped up before X(1) is routed
         self.assertRaises(Rejected, t.call, "reroute_nets", {"nets": ["GND"]})
         box = Pad("", "", "", 0, 0, 2, 1, 0, [])
         self.assertEqual([overlap(box, box._replace(x=x, angle=a)) for x, a in ((1.9, 0), (2.1, 0), (1.6, 90), (1.4, 90))], [True, False, False, True])
         self.assertEqual((_on_tracks(b, "C1", set(), t.classes), _on_tracks(b, "C1", {"SIG"}, t.classes)), (["SIG"], []))   # SIG runs over C1's GND pad
+
+    def test_group_tools(self):
+        """avoid_layer becomes a layer cost, a part about to move away frees its spot, and a 2-pin part on a rail turns its rail pad away from the target part."""
+        t = Tools(self.src)
+        b = Board(self.src / "b.kicad_pcb")
+        self.assertNotIn((10.0, 0.0), _free_spots(b, "J1", (10, 0), 0, 0, set(), t.classes, t.scope))
+        self.assertIn((10.0, 0.0), _free_spots(b, "J1", (10, 0), 0, 0, {"GND", "SIG", "SIG2"}, t.classes, t.scope, {"C2"}))
+        rail = "(kicad_pcb " + "\n".join(['(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))', part("U1", 0, "A", "V"), part("R1", 10, "V", "A"),
+                                          *[part(f"C{i}", 20 + 5 * i, "V", f"N{i}") for i in range(3)]]) + ")"
+        (self.src / "b.kicad_pcb").write_text(rail)
+        t = Tools(self.src)
+        self.assertEqual(t._costs(None, None, "B.Cu"), ["--layers", "F.Cu", "B.Cu", "--layer-costs", 1, 10])
+        dx, dy, turn = t._near("R1", "U1.1", None)   # R1's A pad lands on U1.1 at x = -1, its V pad at x = -3, away from U1
+        self.assertEqual((round(dx, 3), round(dy, 3), turn), (-12.0, 0.0, 0))   # the old rule turned it 180°, onto U1.2 of the same rail
+
+    def test_group_tries_both_orders(self):
+        """place_group keeps the order that leaves fewer nets open, and a refused order does not stop the other."""
+        t, seen = Tools(self.src), []
+
+        def poses(self, plan, route):
+            first = plan[0][0]
+            seen.append(first)
+            if first == "J1":
+                raise Rejected("no spot")
+            self.pcb.write_text(self.board.text.replace("(at 10 0)", f"(at 11 {len(seen)})"))
+            self.reload()
+            return {"changed": True, "nets": {"SIG": {"length_mm": [10, 9], "vias": [0, 0]}}, "maybe_open": ["SIG"] if first == "C2" else [], "now_at": {r: [0, 0, 0] for r, *_ in plan}}
+        with mock.patch.object(Tools, "_poses", poses):
+            r = t.call("place_group", {"moves": [{"ref": "C2", "x": 12, "y": 1}, {"ref": "R1", "x": 31, "y": 1}]})
+            self.assertEqual((seen, r["maybe_open"], t.board.poses["C2"][:2]), (["C2", "R1"], [], (11.0, 2.0)))   # the board of the second try
+            seen.clear()
+            r = t.call("place_group", {"moves": [{"ref": "R1", "x": 31, "y": 1}, {"ref": "J1", "x": 22, "y": 1}]})
+            self.assertEqual((seen, r["maybe_open"]), (["R1", "J1"], []))
 
     def test_render(self):
         """The picture command runs, prints its legend and refuses unknown nets."""
@@ -287,13 +340,14 @@ class Fast(unittest.TestCase):
     def test_model_is_scored_after_each_edit(self):
         """A change is scored at once, a move without routes waits, and a useless reroute gets a hint instead."""
         edit = lambda changed, tool="place_near", **args: dict(tool=tool, args=args, ok=True, changed=changed)
-        obs = lambda r: dict(results=[r], edits_left=2)
+        obs = lambda r: dict(results=[r], suspects=[], edits_left=2)
         for r, asked in ((edit(True, ref="R1"), False), (edit(True, ref="R1", route=False), True), (edit(False, "reroute_nets", nets=["SIG"]), True)):
             m = model.Model("fake")
             with mock.patch.object(m, "_ask", lambda: ("abandon", {})):
                 self.assertEqual(m.act(obs(r))[0], "abandon" if asked else "submit")
         self.assertIn("Try via_cost 30", m.messages[-1]["content"])
         self.assertNotIn("Try via_cost", model.said(edit(False, "reroute_nets", nets=["SIG"], via_cost=30))["hint"])
+        self.assertIn("In the way of SIG: B. Reroute", model.said(edit(False, "reroute_nets", nets=["SIG", "A"]), [dict(net="SIG", blocking_nets=["A", "B"])])["hint"])
 
     def test_unrouted_moves_are_finished(self):
         """A transaction that ends on a move with route=false gets that part's nets routed, but not nets that have tracks by then."""
@@ -315,6 +369,8 @@ class Fast(unittest.TestCase):
         with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
             loop.Harness(self.src, self.dir / "run", loop.Limits(max_edits=1, transactions=1)).run(Move())
         self.assertEqual(calls, [("place_at", None), ("reroute_nets", ["SIG"])])
+        log = [json.loads(l) for l in (self.dir / "run" / "log.jsonl").read_text().splitlines()]
+        self.assertEqual(log[-2]["verdict"], "finish_failed")   # the move is undone, not kept with SIG open
         calls.clear()
         with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), \
                 mock.patch.object(Tools, "call", lambda *a: calls.append(a[1]) or {"changed": True, "maybe_open": ["SIG"]}):

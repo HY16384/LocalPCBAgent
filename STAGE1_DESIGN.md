@@ -660,7 +660,7 @@ Best score after 5 minutes, seed 1 and seed 2:
 
 | Board | Scripted | Mover | Random | Gemma, text | Gemma, pictures |
 |---|---|---|---|---|---|
-| camera-control | **0 / 257.7** | 0 / 259.7 | 0 / 266.2, 0 / 260.0 | 0 / 267.1, 0 / 267.1 | 0 / 260.4, 0 / 260.4 |
+| camera-control | **0 / 257.7** | 0 / 259.7 | 0 / 266.1, 0 / 259.7 | 0 / 267.1, 0 / 267.1 | 0 / 260.4, 0 / 260.4 |
 | camera-far | 0 / 313.1 | **0 / 270.8** | 0 / 286.8, 0 / 314.9 | 0 / 273.7, 0 / 273.7 | 0 / 294.7, 0 / 274.3 |
 | charger-near | 1 / 930.6 | 1 / 937.5 | 1 / 921.3, 0 / 932.8 | 1 / 916.5, 1 / 916.5 | 1 / 940.2, 1 / 940.2 |
 | interface-far | 1 / 1154.3 | 1 / 1144.2 | 1 / 1144.5, 1 / 1153.9 | 1 / 1154.5, 1 / 1131.2 | 1 / 1154.1, 1 / 1136.9 |
@@ -680,4 +680,119 @@ Every Gemma run against every Random run on the same board (20 pairs from two se
 - **Pictures don't pay off** with this model and prompt: they are no better at equal edits and cost about 25% more model time.
 - **Luck is large:** on `interface-near`, Gemma with text closed all 4 open connections with one seed and only 1 with the other. On `charger-near`, one Random run was the only one ever to close the last open connection.
 
-**Not done yet:** using Gemma only after a fast policy has run out of ideas, longer runs, MiMo and Bonsai on the new picture, and thinking.
+### Gemma rerun after the problem-text fixes (2026-12-17)
+
+**What changed before the run:**
+
+1. **Every open connection is listed**, wherever it is on the board (up to 40). Before, the list left out split pours whose corner lay outside the edit area and stopped after 8 entries, so in 14 of 125 scored Gemma transactions of the repeat runs the board had open connections and none was shown.
+2. **Split pours name the layer and place** of the cut-off piece, found in the filled copper. This needs a second DRC, about 2 to 4 s per scoring of such a board.
+3. **DRC errors that were there from the start** are only counted. New ones are listed.
+4. **Prompt:** `via_cost` 30 is enough, when to use `place_at`, what to do about a split pour. Nets that may not be rerouted are marked `(locked)`.
+
+Gemma ran again on the five boards with the same two seeds. Random is the one from the repeat runs; Scripted and Mover are the old single runs. Best score after 5 minutes (open connections / cost), seed 1 and seed 2:
+
+| Board | Random | Text, before | Text, now | Pictures, before | Pictures, now |
+|---|---|---|---|---|---|
+| camera-control | 0 / 266.1, 0 / 259.7 | 0 / 267.1, 0 / 267.1 | 0 / 267.1, 0 / 267.1 | 0 / 260.4, 0 / 260.4 | 0 / 260.4, 0 / 260.4 |
+| camera-far | 0 / 286.8, 0 / 314.9 | 0 / 273.7, 0 / 273.7 | 0 / 281.0, 0 / 273.7 | 0 / 294.7, 0 / 274.3 | 0 / 288.0, 0 / 288.0 |
+| charger-near | 1 / 921.3, 0 / 932.8 | 1 / 916.5, 1 / 916.5 | 1 / 916.5, 1 / 916.5 | 1 / 940.2, 1 / 940.2 | 1 / 916.5, 1 / 916.5 |
+| interface-far | 1 / 1144.5, 1 / 1153.9 | 1 / 1154.5, 1 / 1131.2 | 1 / 1136.5, 1 / 1136.9 | 1 / 1154.1, 1 / 1136.9 | 1 / 1136.9, 1 / 1136.5 |
+| interface-near | 1 / 1168.8, 2 / 1213.8 | 3 / 1201.1, 0 / 1188.1 | 3 / 1192.1, 1 / 1188.5 | 3 / 1176.2, 1 / 1217.8 | 2 / 1195.7, 1 / 1188.5 |
+
+Every pair of runs on the same board (won-lost-tied). The equal-edit limits are the smallest number of edits any run compared here made on that board, so they differ slightly from the earlier table:
+
+| | Equal time | Equal edits |
+|---|---|---|
+| Text now against Random | 11-9-0 | 15-5-0 |
+| Pictures now against Random | 12-8-0 | 18-2-0 |
+| Pictures now against text now | 7-6-7 | 11-3-6 |
+| Text now against text before | 4-6-10 | 7-4-9 |
+| Pictures now against pictures before | 12-3-5 | 13-2-5 |
+| Text now against Mover (10 pairs) | 5-5-0 | 6-4-0 |
+| Pictures now against Mover (10 pairs) | 6-4-0 | 6-4-0 |
+
+- **The text is right now, but Gemma hardly uses it.** In all 89 scored transactions that left something open, every open connection was listed. Of 27 further tries on a board with a split pour, 8 joined the pour again and only 1 of those became the best board. No edit used `layer_costs` to keep a track off the layer of the split pour.
+- **Text did not get better.** Pictures did, most clearly on `charger-near`, where they now find the same board as text. With two seeds this may partly be luck.
+- **Pictures are no longer behind text**, so the earlier "pictures don't pay off" does not hold for this prompt.
+- **At equal time Gemma is still about level with Random and Mover.** At equal edits its choices are clearly better than random ones.
+- **The inductor on `charger-near` stays disconnected** in all four runs. Gemma is shown that `/SW` is open and that `/SNS`, which it may reroute, is in the way. It then rerouted `/SW` alone or moved parts, never `/SW` with `/SNS`. Our own hint after a reroute without effect says "Try via_cost 30, or move a part" and does not mention the nets in the way.
+- **`place_at`** was used once in 266 edits and was rejected. **`via_cost`:** text used 30 in most cases; pictures still used 99, which does no harm.
+- **The two seeds are not independent:** on `charger-near` the first 4 to 5 edits are the same for both seeds.
+
+### Hybrid test: Mover, then Gemma or Random (2026-12-17)
+
+**Setup:** Mover's best board after 2 minutes, taken from its old runs, was the start for 3 more minutes of Random, Gemma with text or Gemma with pictures (two seeds, five boards). Before the run, the hint after a reroute without effect was changed to name the nets in the way that may be rerouted. Mover's own column is its old run, left alone to the end.
+
+| Board | Start | Random | Text | Pictures | Mover alone |
+|---|---|---|---|---|---|
+| camera-control | 0 / 259.7 | 0 / 258.7, 0 / 259.7 | 0 / 259.4, 0 / 259.5 | 0 / 259.7, 0 / 259.7 | 0 / 259.7 |
+| camera-far | 0 / 285.0 | 0 / 284.7, 0 / 284.6 | 0 / 285.0, 0 / 284.3 | 0 / 284.3, 0 / 285.0 | **0 / 270.8** |
+| charger-near | 1 / 939.3 | 1 / 921.3, 1 / 938.5 | 1 / 939.3, 1 / 923.7 | 1 / 939.3, 1 / 939.3 | 1 / 937.5 |
+| interface-far | 1 / 1144.2 | 1 / 1144.2, 1 / 1143.7 | 1 / 1120.4, 1 / 1126.4 | 1 / 1136.8, 1 / 1136.5 | 1 / 1144.2 |
+| interface-near | 2 / 1237.5 | 2 / 1237.2, 2 / 1237.1 | 2 / 1237.5, 2 / 1237.5 | 2 / 1237.5, 1 / 1230.3 | 2 / 1237.5 |
+
+| won-lost-tied | Equal time | Equal edits |
+|---|---|---|
+| Text against Random | 9-11-0 | 9-10-1 |
+| Pictures against Random | 8-10-2 | 8-10-2 |
+| Pictures against text | 3-11-6 | 3-9-8 |
+| Random against Mover alone (10 pairs) | 5-3-2 | |
+| Text against Mover alone (10 pairs) | 5-3-2 | |
+| Pictures against Mover alone (10 pairs) | 3-4-3 | |
+
+- **After Mover, Gemma is no better than Random**, not even at equal edits. A likely reason is that its lead at equal edits in the full runs came from the obvious first moves, which Mover also makes, without a model.
+- **Gemma was better on one board:** on `interface-far` all four Gemma runs beat both Random runs, text by about 20 mm, by rerouting four nets together.
+- **The hint was followed once** in the 10 cases where a reroute changed nothing: `/SW` was then rerouted with `/PMID` and `/SNS`. That gave a new best board, but `/SW` stayed open.
+- **The harness accepts moves that destroy a net.** A move lifts the tracks of the part's nets first. If the router then fails, the net can be left without any track and the move still counts as done. On `interface-near` the first move of three of the four Gemma runs removed all 44.6 mm of `+1V8` (2 to 13 open connections). On `charger-near` three of the four runs moved parts with `route=false`, the closing reroute was rejected, and the board was kept with 7 open. Those six runs never beat their starting board. Random's moves lost a whole net 2 times in 34, but Random did not stay stuck in this test.
+
+**Why the hybrid was unfair on `interface-near`** (checked in a side session): every best board starts with one transaction that moves `R18`, `R16` and `R15` next to `U5` with `route=false`, then reroutes their four nets together. Mover had already put `R15` where it blocks that move, and moving the parts one at a time cannot get it out of the way. Replayed from Mover's board, the same transaction gave 3 open instead of 1.
+
+### Tool changes after the hybrid test (2026-12-17)
+
+1. **No more wiped-out nets.** A move or reroute that leaves a routed net with no track at all is refused. The exception is a net with under 2 mm of track, which is a dead stub of an open connection. A transaction whose closing reroute after `route=false` moves fails, or leaves a net without tracks, is undone (verdict `finish_failed`).
+2. **`place_group`** moves 2 to 4 parts as one edit, each to a pad or to x and y. All their tracks are lifted first. A part that has not moved yet is left out of the search for the others' free spots, so parts can swap places. KRT's placement script has no way to park parts, so each part is placed exactly on its chosen spot, and one DRC at the end checks the whole group. Random uses it in 5% of its edits; the prompt gives Gemma a one-line example.
+3. **Signal pad in, rail pad out.** `place_near` now turns a part by the distance to its signal connections only. A pad on a shared rail (more than 4 pads) faces away from the target part. Before, the rail pad was pulled toward the nearest pad of the rail, which could be on the target chip itself.
+4. **`avoid_layer`** on `reroute_net(s)` is a flat layer name, turned into a layer cost of 10.
+5. **Shared rails are routed last** in one routing call, after the short signal nets. Before, the widest nets went first.
+6. **Rerouting nearby nets with a move** is built but turned off (see below).
+
+Replays through the real loop, with the moves that made the best boards so far (open / cost):
+
+| Board, start | Edit | Result |
+|---|---|---|
+| interface-near, original (4 / 1201.2) | three `route=false` moves, then one reroute | 1 / 1191.3 |
+| interface-near, original | the same three as one `place_group` | 1 / 1206.9 |
+| interface-near, Mover's 2-minute board (2 / 1237.5) | three `route=false` moves, then one reroute | 3 / 1254.6 |
+| interface-near, Mover's board | the same three as one `place_group` | **1 / 1239.7** |
+| interface-near, Mover's board | `place_near R16` alone | refused (it wiped out `+1V8` in the hybrid) |
+| interface-far, Mover's board (1 / 1144.2) | reroute of 4 nets, the hybrid's best edit | 1 / 1126.4 (the same) |
+| camera-far, original (0 / 329.5) | first transaction of the best run | 0 / 294.7 (the same) |
+| charger-near, original / Mover's board | move `R5`, reroute `/SW` with `/SNS` | 1 / 932.8 / 1 / 932.4 |
+
+- **The group move gets out of Mover's trap** on `interface-near`: 1 open connection instead of 3. The open that is left is the same `GND` pad as on the best boards so far.
+- **Mover blocks nothing on the other boards.** On `camera-control` its 2-minute board already equals the best one found. On `interface-far` and `charger-near` the best edits work as well from its board as from the original.
+- **Rerouting nearby nets did not pay.** With up to 3 nets near the moved parts rerouted too, the router left something open in all four group moves on `interface-near`, so the move had to be routed a second time without them (about 125 s instead of 40 s). On `camera-far` it made one group move 9 mm worse; elsewhere it changed nothing. It is turned off.
+- **Rails last** gave 1 open where rails first gave 2 open, or a refusal, in the two group moves on `interface-near`, and the same result in four other replays.
+- These replays only show that the tools can make these edits. They say nothing about whether a policy finds them.
+
+### First run with the new tools (2026-12-17)
+
+One seed, three boards, 5 minutes each: Gemma with pictures or Random for 3.5 minutes, then Scripted for 1.5 minutes from its best board, and Mover alone for 5 minutes. Best score (open / cost) after the first stage and at the end:
+
+| Board, start | Gemma | Gemma, then Scripted | Random | Random, then Scripted | Mover alone |
+|---|---|---|---|---|---|
+| interface-near, 4 / 1201.2 | 4 / 1201.2 | 2 / 1222.1 | 4 / 1178.5 | 3 / 1173.0 | **1 / 1132.6** |
+| interface-far, 1 / 1154.8 | 1 / 1152.4 | **1 / 1126.5** | 1 / 1144.0 | 1 / 1136.8 | 1 / 1147.3 |
+| charger-near, 1 / 940.2 | 1 / 926.7 | **1 / 925.2** | 1 / 939.7 | 1 / 930.7 | 1 / 937.5 |
+
+- **Gemma, then Scripted won two boards out of three**, against both Random, then Scripted, and Mover. With one seed this is a hint, not a result.
+- **Mover gained most from the new tools:** on `interface-near` it ended at 1 / 1132.6, against 2 / 1237.5 in its old run with the same moves in the same order. The changes that can explain this are the new turn rule in `place_near` and routing shared rails last. That is the lowest cost on this board so far, with one open connection; the only board with none is 0 / 1188.1.
+- **Gemma used the new tools at once,** but they did not always work for it:
+  - On `interface-near` its first edit was `place_group` with `R15`, `R16` and `R18`, the move behind the best boards, but it ended at 4 open instead of 1. The cause is the order: Gemma named `R15` first, and `R15` then takes the spot `R18` needs. Replayed in the order `R18`, `R16`, `R15`, the same call gives 1 / 1206.9. `place_group` must not depend on the order it is given.
+  - Its second group, four capacitors on `GND`, was refused because the router removed `GND` copper elsewhere, as was a single move of `C15`. Its two transactions there took 100 s and 160 s, so it got only two.
+  - On `charger-near` it followed the new hint: after `/SW` alone changed nothing, it rerouted `/SW` with `/PMID` and `/SNS` and made the best board of its stage.
+- **On `interface-far` Scripted did the work** after Gemma (1152.4 to 1126.5).
+
+**Fix:** `place_group` with routing now places the parts in the given order and in the reverse order, and keeps the board that leaves fewer nets open, then the one with less track and fewer vias; the result names the order used. Gemma's call from the run above, replayed: from the original board it now gives 1 / 1206.9 (reverse order, before 4 / 1234.8); from Mover's 2-minute board 1 / 1224.9 (given order). The extra routing pass made the edit take 61 s instead of about 40 s. With `route=false` only the given order is used, because nothing is routed to compare. Two orders out of up to 24 is a shortcut.
+
+**Not done yet:** the comparison on more seeds and the held-out boards, longer runs, MiMo and Bonsai on the new picture, and thinking.

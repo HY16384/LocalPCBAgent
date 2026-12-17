@@ -31,7 +31,8 @@ def say(r):
     how += ["with layer preferences"] if a.get("layer_costs") else []
     title = {"place_near": f"Move {a.get('ref')} next to {a.get('pad')}", "place_at": f"Move {a.get('ref')} to ({a.get('x')}, {a.get('y')})",
              "move_component": f"Move {a.get('ref')} by ({a.get('dx')}, {a.get('dy')}) mm", "rotate_component": f"Turn {a.get('ref')} by {a.get('angle')}°",
-             "rip_up_nets": f"Remove the tracks of {nets}"}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
+             "rip_up_nets": f"Remove the tracks of {nets}",
+             "place_group": "Move " + ", ".join(f"{m.get('ref')} next to {m['pad']}" if m.get("pad") else f"{m.get('ref')} to ({m.get('x')}, {m.get('y')})" for m in a.get("moves") or [])}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
     if r["type"] == "finish_moves":
         title = f"Automatic: route what the moves left open ({nets})"
     elif a.get("route") is False:

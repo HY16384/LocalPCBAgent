@@ -63,6 +63,10 @@ class Random:
             self.planned = r.randint(1, 3)
         if len(obs["results"]) >= self.planned:
             return "submit", {}
+        if len(obs["movable"]) > 1 and r.random() < 0.05:
+            moves = [{"ref": p["ref"], "pad": r.choice(p["connects"])["nearest"]} for p in r.sample(obs["parts"], min(len(obs["parts"]), r.randint(2, 3))) if p["connects"]]
+            if len(moves) > 1:
+                return "place_group", {"moves": moves}
         if obs["movable"] and r.random() < 0.3:
             ref = r.choice(obs["movable"])
             links = [c for p in obs["parts"] if p["ref"] == ref for c in p["connects"]]

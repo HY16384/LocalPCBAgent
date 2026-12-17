@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import krt, policies
 from .board import Board
-from .evaluate import drc, errors, open_nets, problems, score, triage
+from .evaluate import cut_off, drc, errors, open_nets, problems, score, split_pour, triage
 from .model import Model
 from .project import Snapshots, copy_project, fingerprint
 from .spec import Spec
@@ -43,6 +43,8 @@ class Harness:
 
     def evaluate(self):
         d = self.tools.known = self.tools._drc(self.tools)
+        if split_pour(d):
+            d["cut_off"] = cut_off(self.tools.pcb)
         return score(self.tools.board, d, self.tools.spec)
 
     def broken(self):
@@ -60,12 +62,13 @@ class Harness:
             row["in_the_way"] = self.tools.blockers(row["net"])
             names = dict.fromkeys(w.split(" of ", 1)[1] for w in row["in_the_way"] if " of " in w)
             row["blocking_nets"] = [n for n in names if n in nets]
+            row["in_the_way"] = [w + " (locked)" * (" of " in w and w.split(" of ", 1)[1] not in nets) for w in row["in_the_way"]]
         # One suspect is described in full and drawn: the worst one not routed in the last transaction. So an open net comes back every other time.
         recent = {n for h in self.history[-1:] for r in h["edits"] for n in [r["args"].get("net"), *(r["args"].get("nets") or [])] if isinstance(n, str)}
         focus = [self.tools.describe_net(s["net"]) for s in sorted(suspects[:10], key=lambda s: s["net"] in recent)[:1]]
         return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.allowed_bbox,  history=self.history[-10:],
                     focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
-                    problems=problems(self.tools.known, scope.inside), constraint_violations=self.broken(), suspects=suspects[:10],
+                    problems=problems(self.tools.known, self.start_drc), constraint_violations=self.broken(), suspects=suspects[:10],
                     parts=self.tools.describe_parts(), nets=sorted(nets), movable=sorted(r for r in b.poses if scope.can_move(r)),
                     edits_left=self.limits.max_edits - self.edits, results=self.results)
 
@@ -77,7 +80,7 @@ class Harness:
         start, lim = time.monotonic(), self.limits
         self.current_score = self.best_score = self.start_score = self.evaluate()
         self.best = self.current = self.snaps.save()
-        best_drc = self.tools.known
+        best_drc = self.start_drc = self.tools.known
         self.log(type="start", policy=policy.name, **(policy.describe() if hasattr(policy, "describe") else {}), krt_commit=krt.commit(), score=self.start_score, snapshot=self.best,
                  errors=dict(errors(self.tools.known)), limits=dataclasses.asdict(lim), spec=dataclasses.asdict(self.tools.spec),
                  constraint_violations=self.broken(), no_width_decision=self.tools.spec.undecided(self.tools.board, self.tools.classes),
@@ -96,12 +99,12 @@ class Harness:
             done += 1
             began, known, found = time.monotonic(), self.tools.known, None
             how, changed, spent = self.transact(policy, done, start)
-            if how == "submit" and changed:
-                self.finish_moves(done, spent)
+            if how == "submit" and changed and not self.finish_moves(done, spent):
+                how = "finish_failed"   # a board with parts left unrouted is no base to build on: undo the transaction
             broken = self.broken()
             if how in ("submit", "time") and changed:   # work in progress when time runs out still counts
                 self.tools.ms.clear()
-                new, found = self.evaluate(), problems(self.tools.known, self.tools.scope.inside)
+                new, found = self.evaluate(), problems(self.tools.known, self.start_drc)
                 spent += self.tools.ms
                 if new < self.best_score:
                     verdict, non_improving, stall = "best", 0, 0
@@ -174,21 +177,26 @@ class Harness:
         return "submit", changed, spent
 
     def finish_moves(self, n, spent):
-        """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first."""
-        b = self.tools.board
-        left = {net for r in self.results if r["ok"] and r["args"].get("route") is False for net in r["maybe_open"] if net not in b.zone_nets and not b.length(net)}
+        """Route what moves with route=false left without tracks: a half-routed board can never score well. Small nets first,
+        then a few nets near the moved parts' old and new spots. False if a net stays without tracks."""
+        b, t = self.tools.board, self.tools
+        moves = [r for r in self.results if r["ok"] and r["args"].get("route") is False]
+        left = {net for r in moves for net in r["maybe_open"] if net not in b.zone_nets and not b.length(net)}
         if not left:
-            return
-        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net))}
+            return True
+        was = {ref: at for r in moves for ref, at in (r.get("was_at") or {}).items() if ref in b.poses}
+        near = t._neighbours(t._areas(b, was) + t._areas(b, was, was), left | {net for ref in was for net in b.nets_of(ref)}) if was else []
+        args = {"nets": sorted(left, key=lambda net: (len(b.pads[net]), net)) + near}
         self.tools.ms.clear()
-        t = time.monotonic()
+        began = time.monotonic()
         try:
             result = {"ok": True, **self.tools.call("reroute_nets", args)}
         except Rejected as e:
             result = {"ok": False, "reason": str(e)}
         self.results[-1]["then_routed"] = result.get("nets", result)
         spent += self.tools.ms
-        self.log(type="finish_moves", transaction=n, tool="reroute_nets", args=args, result=result, total_ms=round((time.monotonic() - t) * 1000), **self.tools.ms)
+        self.log(type="finish_moves", transaction=n, tool="reroute_nets", args=args, result=result, total_ms=round((time.monotonic() - began) * 1000), **self.tools.ms)
+        return result["ok"] and all(self.tools.board.length(net) for net in left)
 
     def finish(self, stop, done, start):
         """Export the best board with its zones refilled, then check that it still scores the same."""
