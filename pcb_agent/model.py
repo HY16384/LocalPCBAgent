@@ -186,7 +186,8 @@ class Model:
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "crop.png"
             try:
-                legend = render.render_to_png(obs["pcb"], str(out), {**options, "parts": obs["movable"] if obs["bbox"] else []})
+                legend = render.render_to_png(obs["pcb"], str(out), {**options, "parts": obs["movable"] if obs["bbox"] else [], "fence": obs["bbox"],
+                                                                                 "open": [s["net"] for s in obs["suspects"] if s["open"]]})
             except ValueError as e:
                 msg = str(e)
                 raise Rejected(msg) if answer and msg.startswith("unknown") else RuntimeError(f"rendering failed: {msg}") from e

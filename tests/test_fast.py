@@ -595,10 +595,53 @@ class Fast(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             render.main(str(self.src / "b.kicad_pcb"), str(self.dir / "x.png"), '{"target": "SIG", "blockers": ["GND"], "parts": ["C2"]}')
-        self.assertIn("yellow box 1 = part C2", out.getvalue())
-        self.assertIn("orange A = GND", out.getvalue())
+        self.assertIn("White edge = SIG", out.getvalue())
+        self.assertIn("A, cyan edge = GND", out.getvalue())
         self.assertTrue((self.dir / "x.png").stat().st_size)
         self.assertRaisesRegex(SystemExit, "unknown nets", render.main, str(self.src / "b.kicad_pcb"), "x", '{"target": "NO"}')
+
+    def test_placement_view(self):
+        """No part's inside may look free, on either side; a part on the other side is an empty outline, but its drilled pins stay filled."""
+        from PIL import Image
+        from pcb_agent import render
+
+        def chip(ref, x, layer, pads, yard=3):
+            side = layer[0]
+            return (f'(footprint "lib:x" (layer "{layer}") (at {x} 0) (property "Reference" "{ref}") (fp_text user "far" (at 90 90) (layer "{side}.Fab"))'
+                    f'(fp_rect (start -{yard} -{yard}) (end {yard} {yard}) (layer "{side}.CrtYd")) (fp_rect (start -2 -2) (end 2 2) (layer "{side}.Fab")) {pads})')
+        smd = lambda layer, *nets: "".join(f'(pad "{i}" smd rect (at {2 * i - 3} 1.5) (size 0.6 0.6) (layers "{layer}") (net "{n}"))' for i, n in enumerate(nets, 1))
+        drilled = "".join(f'(pad "{i}" thru_hole circle (at {2 * i - 3} 0) (size 1 1) (layers "*.Cu") (net "N{i}"))' for i in (1, 2))
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers (0 "F.Cu" signal) (2 "B.Cu" signal))', '(gr_rect (start -8 -8) (end 30 8) (layer "Edge.Cuts"))',
+                                              chip("U1", 0, "F.Cu", smd("F.Cu", "A", "GND")), chip("R1", 8, "F.Cu", smd("F.Cu", "A", "GND")), chip("U2", 16, "B.Cu", smd("B.Cu", "B", "GND")),
+                                              chip("J1", 24, "B.Cu", drilled), '(zone (net "GND") (layer "B.Cu"))']) + ")")
+        b = Board(self.src / "b.kicad_pcb")
+        self.assertEqual((b.bodies["U1"].w, b.yards["U1"].w), (4, 6))   # the text on the Fab layer does not count
+        self.assertEqual([(n, p.ref, q.ref, mine) for n, p, q, mine in render.flylines(b, ["R1"])], [("A", "U1", "R1", True)])   # no line for the pour
+
+        def colours(x, y, **o):
+            legend = render.render_to_png(b, self.dir / "p.png", {"parts": ["R1"], "bbox": [-10, -10, 30, 10], "size": 800, **o})
+            self.assertIn("x -10.0 to 30.0, y -20.0 to 20.0", legend)
+            with Image.open(self.dir / "p.png") as im:
+                k = (800 - 36) / 40
+                u, v = round(36 + (x + 10) * k), round(36 + (y + 20) * k)
+                return {im.getpixel((i, j)) for i in range(u - 8, u + 9) for j in range(v - 8, v + 9)}
+        self.assertNotIn(render.FREE, colours(0, -1))      # body of a fixed part
+        self.assertNotIn(render.FREE, colours(2.5, -2.5))  # its courtyard
+        self.assertIn(render.FREE, colours(4, 4))
+        self.assertEqual(colours(-9, -3), {render.OUTSIDE})
+        self.assertEqual(colours(17.3, -1.3), {render.FREE})   # inside a part on the other side
+        self.assertNotIn(render.FREE, colours(16, -1, active_layer="B.Cu"))
+        self.assertIn(render.PAD, colours(23, 0))
+        self.assertRaisesRegex(ValueError, "unknown active_layer", render.render_to_png, b, "x", {"parts": ["R1"], "active_layer": "In1.Cu"})
+        self.assertRaisesRegex(ValueError, "unknown nets", render.render_to_png, b, "x", {"view": "copper"})
+        self.assertEqual((render.sides(b, ["U1", "U2", "J1"]), render.sides(b, ["U1", "U2"]), render.sides(b, [])), (["B.Cu", "F.Cu"], ["F.Cu", "B.Cu"], ["F.Cu"]))
+        self.assertEqual(render.pad_side(Pad("X", "1", "", 0, 0, 1, 1, 0, ["F&B.Cu"])), render.PAD)
+        legend = lambda *box, **o: render.render_to_png(b, self.dir / "p.png", {"parts": ["R1"], "bbox": box, "fence": [-7, -7, 29, 7], **o})
+        inner, whole = legend(-4, -4, 4, 4), legend(-10, -10, 30, 10)   # only what shows is explained
+        for text in ("violet", "board edge", "Grey area", "Thin empty outline", "black hole"):
+            self.assertNotIn(text, inner)
+            self.assertIn(text, whole)
+        self.assertIn("An empty yellow outline", legend(-10, -10, 30, 10, parts=["R1", "U2"]))
 
     def test_blockers(self):
         t = Tools(self.src)
@@ -1227,7 +1270,7 @@ class Fast(unittest.TestCase):
 
         out = self.dir / "inproc.png"
         legend = render.render_to_png(str(self.src / "b.kicad_pcb"), str(out), {"target": "SIG", "blockers": ["GND"], "parts": ["C2"]})
-        self.assertIn("yellow box 1 = part C2", legend)
+        self.assertIn("White edge = SIG", legend)
         with Image.open(out) as im:
             self.assertEqual(im.size, (640, 640))
 

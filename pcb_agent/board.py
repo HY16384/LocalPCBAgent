@@ -5,6 +5,7 @@ import math
 import re
 from pathlib import Path
 
+SHAPES = ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc", "fp_curve")   # not fp_text, which also sits on the Fab layer
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()]+')
 
 
@@ -65,7 +66,8 @@ class Board:
     def __init__(self, path):
         self.text = Path(path).read_text()
         self.copper, self.poses = [], {}
-        self.yards = {}   # ref: its courtyard as a box, in the form of a pad
+        self.yards, self.bodies = {}, {}   # ref: its courtyard / its body (the Fab layer) as a box, in the form of a pad
+        self.kinds = {}   # ref: footprint name
         self.zone_nets, self.pads, self.loose = set(), collections.defaultdict(list), []   # loose: pads without a net
         self.pours = []   # (net, layers, outline points) of each pour
         t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
@@ -106,18 +108,21 @@ class Board:
         ref = reference(f)
         x, y, rot = ([float(v) for v in val(f, "at")] + [0.0])[:3]
         self.poses[ref] = (x, y, rot, val(f, "layer")[0])
+        self.kinds[ref] = f[1]
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
-        pts = [tuple(float(v) for v in q[1:3]) for k in f if isinstance(k, list) and str(k[0]).startswith("fp_") and (val(k, "layer") or [""])[0].endswith(".CrtYd")
-               for q in [*(e for e in k[1:] if isinstance(e, list) and e[0] in ("start", "mid", "end")), *(e for pts in kids(k, "pts") for e in kids(pts, "xy"))]]
-        for k in kids(f, "fp_circle"):
-            if (val(k, "layer") or [""])[0].endswith(".CrtYd"):
-                (cx, cy), end = (tuple(map(float, val(k, v)[:2])) for v in ("center", "end"))
-                r = math.dist((cx, cy), end)
-                pts += [(cx - r, cy - r), (cx + r, cy + r)]
-        if pts:
-            (x0, y0), (x1, y1) = map(min, zip(*pts)), map(max, zip(*pts))
-            px, py = (x0 + x1) / 2, (y0 + y1) / 2
-            self.yards[ref] = Pad(ref, "", "", x + px * c + py * s, y - px * s + py * c, x1 - x0, y1 - y0, rot, [val(f, "layer")[0]])
+        for found, layer in ((self.yards, ".CrtYd"), (self.bodies, ".Fab")):
+            pts = []
+            for k in (k for k in f if isinstance(k, list) and k[0] in SHAPES and (val(k, "layer") or [""])[0].endswith(layer)):
+                if k[0] == "fp_circle":
+                    (cx, cy), end = (tuple(map(float, val(k, v)[:2])) for v in ("center", "end"))
+                    r = math.dist((cx, cy), end)
+                    pts += [(cx - r, cy - r), (cx + r, cy + r)]
+                else:
+                    pts += [tuple(map(float, q[1:3])) for q in [*(e for v in ("start", "mid", "end") for e in kids(k, v)), *(e for ps in kids(k, "pts") for e in kids(ps, "xy"))]]
+            if pts:
+                (x0, y0), (x1, y1) = map(min, zip(*pts)), map(max, zip(*pts))
+                px, py = (x0 + x1) / 2, (y0 + y1) / 2
+                found[ref] = Pad(ref, "", "", x + px * c + py * s, y - px * s + py * c, x1 - x0, y1 - y0, rot, [val(f, "layer")[0]])
         for p in kids(f, "pad"):
             if val(p, "at") and val(p, "size"):
                 px, py, pr = ([float(v) for v in val(p, "at")] + [0.0])[:3]
