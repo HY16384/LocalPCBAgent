@@ -35,7 +35,7 @@ class Harness:
         self.snaps = Snapshots(self.run_dir / "work", self.run_dir / "snapshots")
         self.tools = Tools(self.run_dir / "work", spec)
         self.rules = fingerprint(self.run_dir / "work", boards=False)
-        self.results, self.history, self.useless = [], [], {}
+        self.results, self.history, self.useless, self.start_drc = [], [], {}, None
 
     def log(self, **record):
         with open(self.run_dir / "log.jsonl", "a") as f:
@@ -45,7 +45,7 @@ class Harness:
         d = self.tools.known = self.tools._drc(self.tools)
         if split_pour(d):
             d["cut_off"] = cut_off(self.tools.pcb)
-        return score(self.tools.board, d, self.tools.spec)
+        return score(self.tools.board, d, self.tools.spec, self.start_drc)
 
     def broken(self):
         return [text for _, text in self.tools.spec.violations(self.tools.board)]
@@ -129,14 +129,16 @@ class Harness:
             if how == "time":
                 stop = how
             self.history.append(dict(edits=self.results, verdict=verdict, score=new))
-            if len(self.results) == 1 and verdict in ("kept", "reverted_to_best", "no_change"):
-                self.useless.setdefault(self.only_edit, f"the result was {verdict}, score {new}")
+            if self.last_ok and verdict in ("kept", "reverted_to_best", "no_change", "finish_failed"):
+                # The last edit that went through, keyed by the board it ran on: after the same earlier edits that board is the same again,
+                # so a repeated chain of route=false moves is refused at its last step.
+                self.useless.setdefault(self.last_ok, f"the result was {verdict}, score {new}")
             self.log(type="transaction", n=done, verdict=verdict, score=new, problems=found, constraint_violations=broken, best=self.best_score, snapshot=self.current,
                      edits=self.edits, total_ms=round((time.monotonic() - began) * 1000), elapsed_s=round(time.monotonic() - start, 1), **spent)
         return self.finish(stop, done, start)
 
     def transact(self, policy, n, start):
-        self.edits, self.results, changed = 0, [], False
+        self.edits, self.results, changed, self.last_ok = 0, [], False, None
         spent = type(self.tools.ms)()
         while self.edits < self.limits.max_edits:
             if time.monotonic() - start > self.limits.seconds:
@@ -162,7 +164,7 @@ class Harness:
                 if key in self.useless:
                     raise Rejected(f"already tried on this exact board: {self.useless[key]}")
                 result = {"ok": True, **self.tools.call(name, args)}
-                changed |= result["changed"]
+                changed, self.last_ok = changed | result["changed"], key
                 if not result["changed"]:
                     self.useless.setdefault(key, "it changed nothing")
             except Rejected as e:
@@ -171,8 +173,6 @@ class Harness:
             if fingerprint(self.tools.work, boards=False) != self.rules:
                 raise RuntimeError("project rules or schematics changed; stopping the run")
             self.results.append(dict(tool=name, args=args, **result))
-            if self.edits == 1:
-                self.only_edit = key
             spent += self.tools.ms
             self.log(type="edit", transaction=n, tool=name, args=args, result=result, model_ms=model_ms,
                      total_ms=round((time.monotonic() - t) * 1000), **self.tools.ms, **extra)
@@ -220,7 +220,7 @@ class Harness:
         self.restore(self.best)
         out = copy_project(self.run_dir / "work", self.run_dir / "best")
         drc(out, save=True)
-        final = score(Board(out), drc(out), self.tools.spec)
+        final = score(Board(out), drc(out), self.tools.spec, self.start_drc)
         if final != self.best_score:
             raise RuntimeError(f"exported board scores {final}, expected {self.best_score}")
         result = dict(stop=stop, transactions=done, start=self.start_score, best=self.best_score,

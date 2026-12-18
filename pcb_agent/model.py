@@ -17,7 +17,7 @@ from .tools import SCHEMAS, Rejected, check_args
 PROMPT = """Improve part of a PCB using tool calls (exactly one tool per reply). Positions are in mm; y points down.
 
 Each routed edit is scored at once; route=false moves wait until the next routed edit or submit.
-Score = [open connections, DRC errors, rule violations, routing cost] (lower is better; earlier tiers dominate).
+Score = [DRC errors added, open connections, DRC errors, rule violations, routing cost] (lower is better; earlier tiers dominate).
 Routing cost = mm of track + 7.5 per via.
 
 Rules:
@@ -29,7 +29,7 @@ Rules:
 - Never repeat an edit that did not help: raise via_cost, co-route blockers, or move a part."""
 MODEL_TOOLS = ("place_near", "place_at", "place_group", "reroute_nets")   # these cover the others, and a model mixes up similar names
 ZOOMS = 2   # pictures between two edits: left alone, a model can spend a whole transaction looking
-FULL = 10_000   # tokens after which the conversation starts again
+FULL = 6_000   # tokens after which the conversation starts again: past ~8k Ollama drops old messages, loses its cache and reads every picture again (~55 s)
 CROP = {"type": "object", "required": ["target"], "properties": {
     "target": {"type": "string", "description": "Net to highlight."},
     "blockers": {"type": "array", "items": {"type": "string"}, "description": "Up to 3 nets to colour."},

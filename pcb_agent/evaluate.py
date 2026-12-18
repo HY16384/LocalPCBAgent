@@ -127,9 +127,11 @@ def routing_cost(b):
     return round(sum(b.length(n) + VIA_COST_MM * b.vias(n) for n in {c.net for c in b.copper} - b.zone_nets), 1)
 
 
-def score(b, d, spec=None):
-    """Compared as a tuple; lower is better. The third tier counts violations of the spec's hard constraints."""
-    return len(d["unconnected_items"]), sum(errors(d).values()), len(spec.violations(b)) if spec else 0, routing_cost(b)
+def score(b, d, spec=None, start=None):
+    """Compared as a tuple; lower is better: (DRC errors added since `start`, open connections, DRC errors, hard-constraint violations, routing cost).
+    Errors added come first, counted per type, so a board that trades open connections for new errors never wins."""
+    added = sum((errors(d) - errors(start)).values()) if start else 0
+    return added, len(d["unconnected_items"]), sum(errors(d).values()), len(spec.violations(b)) if spec else 0, routing_cost(b)
 
 
 def triage(b, nets=None):

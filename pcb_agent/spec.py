@@ -173,7 +173,8 @@ class Classes:
         self.patterns = [(p["pattern"], p["netclass"]) for p in s.get("netclass_patterns") or []]
         self.assigned = s.get("netclass_assignments") or {}
         self.default = self.width_of.get("Default")
-        self.board_min = ((data.get("board") or {}).get("design_settings") or {}).get("rules", {}).get("min_track_width", 0)
+        rules = ((data.get("board") or {}).get("design_settings") or {}).get("rules", {})
+        self.board_min, self.edge = rules.get("min_track_width", 0), rules.get("min_copper_edge_clearance", .2)
 
     def width(self, net):
         return self._value(net, self.width_of)

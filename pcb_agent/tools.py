@@ -961,7 +961,7 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), pla
         (u, v), long = ((math.cos(a), -math.sin(a)) if q.w >= q.h else (math.sin(a), math.cos(a))), abs(q.w - q.h) / 2
         tracks.append((Copper(None, q.net, "pad", ((q.x - u * long, q.y - v * long), (q.x + u * long, q.y + v * long)), None, None, 0, False), half, classes.clearance(q.net or "")))
     edge = b.edges
-    tracks += [(Copper(None, "", "edge", uv, None, None, 0, False), 0, .2) for uv in edge]
+    tracks += [(Copper(None, "", "edge", uv, None, None, 0, False), 0, getattr(classes, "edge", .2)) for uv in edge]
     beyond = lambda at: sum((v > at[1]) != (n > at[1]) and at[0] < u + (at[1] - v) * (m - u) / (n - v) for (u, v), (m, n) in edge) % 2   # edges crossed on the way out
     yard_layers = next((y.layers for _, y in shaped.values() if y), None)
     if yard_layers:
@@ -985,7 +985,7 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), pla
         here = [(p._replace(x=p.x + dx, y=p.y + dy), classes.clearance(p.net or "")) for p in pads]
         if beyond(at) != beyond((x, y)) or not all(scope.inside((p.x, p.y)) for p, _ in here):
             continue
-        if all(c.net == p.net and c.kind not in ("pad", "edge") or pad_to_track(p, c) >= half + .8 * max(gap, mine) for p, mine in here for c, half, gap in tracks):
+        if all(c.net == p.net and c.kind not in ("pad", "edge") or pad_to_track(p, c) >= (gap if c.kind == "edge" else half + .8 * max(gap, mine)) for p, mine in here for c, half, gap in tracks):
             out.append(at)
             if len(out) == tries:
                 break

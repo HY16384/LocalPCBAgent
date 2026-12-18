@@ -29,7 +29,7 @@ class Scripted:
         if obs["results"]:
             return "submit", {}
         if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
-            unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:3] == self.best[:3] else set()
+            unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:-1] == self.best[:-1] else set()
             self.best, self.tried = obs["best"], {t for t in self.tried if t[0] in unfinished}
         for unfinished, how in [(True, "plain"), (True, "with blockers")]:
             for row in (r for r in obs["suspects"] if r["open"] == unfinished):

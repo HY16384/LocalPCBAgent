@@ -36,6 +36,16 @@ BOARD = "(kicad_pcb " + "\n".join([
 
 
 class Fast(unittest.TestCase):
+    def test_added_errors_outrank_open_connections(self):
+        """hat-charger-far: closing 3 connections with 6 new clearance errors must not beat the clean start board."""
+        err = lambda t: dict(type=t, severity="error", items=[])
+        start = dict(unconnected_items=[{}] * 6, violations=[err("copper_edge_clearance")])
+        worse = dict(unconnected_items=[{}] * 3, violations=[err("copper_edge_clearance")] + [err("clearance")] * 6)
+        with mock.patch.object(evaluate, "routing_cost", lambda b: 1.0):
+            first, then = evaluate.score(None, start, start=start), evaluate.score(None, worse, start=start)
+        self.assertEqual((first[:3], then[:3]), ((0, 6, 1), (6, 3, 7)))
+        self.assertLess(first, then)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -148,6 +158,9 @@ class Fast(unittest.TestCase):
         find = lambda scope: _free_spots(t.board, "R1", (25, -2.5), 0, 7, {"SIG2", "X(1)"}, t.classes, scope)
         self.assertTrue(find(Scope()) and all(y > -1.7 for _, y in find(Scope())))
         self.assertTrue(all(y >= 4 for _, y in find(Scope(allowed_bbox=[-3, 4, 35, 9]))))
+        near = min(y for _, y in find(Scope()))
+        t.classes.edge = 1.0   # the project's min_copper_edge_clearance, as on hat (0.3)
+        self.assertGreaterEqual(min(y for _, y in find(Scope())), near + .75)
 
     def test_scripted_finishes_open_nets_first(self):
         row = lambda net, open, vias=0: dict(net=net, open=open, vias=vias, pads=2, ideal_mm=5.0, blocking_nets=["B"])
@@ -239,7 +252,7 @@ class Fast(unittest.TestCase):
                 return ("submit", {}) if obs["results"] else ("rip_up_nets", {"nets": ["SIG"]})
         with mock.patch.object(loop, "drc", lambda *a, **k: d), mock.patch.object(Tools, "_drc", lambda *_: d):
             r = loop.Harness(self.src, self.dir / "run", loop.Limits(transactions=1), spec).run(Rip())
-        self.assertEqual((r["best"][3], seen[0]["goal"]), (10.0, "Shorten SIG."))
+        self.assertEqual((r["best"][-1], seen[0]["goal"]), (10.0, "Shorten SIG."))
         self.assertEqual(seen[0]["parts"], [])
         self.assertEqual((seen[0]["problems"], seen[0]["nets"], seen[0]["movable"]), (["2 DRC errors were there from the start"], ["SIG"], []))
 
@@ -450,6 +463,27 @@ class Fast(unittest.TestCase):
             loop.Harness(self.src, self.dir / "run2", loop.Limits(max_edits=1, transactions=1)).run(Move())
         self.assertEqual(calls, ["place_at"])   # SIG still has its tracks
 
+    def test_failed_chain_of_moves_is_not_repeated(self):
+        """rp2350-clock-near: the same two route=false moves failed three times. The second time, the last move is refused."""
+        empty, calls = {"violations": [], "unconnected_items": []}, []
+
+        class Chain:
+            name = "chain"
+
+            def act(self, obs):
+                return ("place_at", {"n": len(obs["results"]), "route": False}) if len(obs["results"]) < 2 else ("submit", {})
+
+        def edit(tools, name, args):
+            calls.append((name, args.get("n")))
+            if name == "place_at":
+                tools.pcb.write_text(tools.board.without([c for c in tools.board.copper if c.net == "SIG"]) + " " * args["n"])
+                tools.reload()
+                return {"changed": True, "maybe_open": ["SIG"]}
+            raise Rejected("no way")
+        with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
+            loop.Harness(self.src, self.dir / "run", loop.Limits(max_edits=2, transactions=2)).run(Chain())
+        self.assertEqual(calls, [("place_at", 0), ("place_at", 1), ("reroute_nets", None), ("place_at", 0), ("reroute_nets", None)])
+
     def test_viewer_steps(self):
         """Each step points at its own board, also when it was undone, and the next one starts from the board the loop went back to."""
         edit = dict(type="edit", tool="place_near", args={"ref": "R1", "pad": "U1.2", "route": False}, result={"ok": True, "changed": True, "nets": {"A{slash}B": {"length_mm": [3, 0], "vias": [1, 0]}}})
@@ -489,7 +523,7 @@ class Fast(unittest.TestCase):
                 return "rip_up_nets", {"nets": ["SIG"]}
         with mock.patch.object(loop, "drc", lambda *a, **k: empty), mock.patch.object(Tools, "_drc", lambda *_: empty):
             r = loop.Harness(self.src, self.dir / "run", loop.Limits(seconds=.25)).run(Slow())
-        self.assertEqual((r["stop"], r["transactions"], r["best"][3]), ("time", 1, 10.0))
+        self.assertEqual((r["stop"], r["transactions"], r["best"][-1]), ("time", 1, 10.0))
 
     def test_report_uses_stored_net_names(self):
         self.assertEqual(evaluate.file_names("Pad 1 [A/B] of U1, [/A/B]", '(net "A{slash}B")'), "Pad 1 [A{slash}B] of U1, [/A/B]")
