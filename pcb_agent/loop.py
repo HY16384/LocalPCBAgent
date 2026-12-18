@@ -11,7 +11,7 @@ from pathlib import Path
 from . import krt, policies
 from .board import Board
 from .evaluate import cut_off, drc, errors, open_nets, problems, score, split_pour, triage
-from .model import Model
+from .model import GemmaEscape, Model
 from .project import Snapshots, copy_project, fingerprint
 from .spec import Spec
 from .tools import RAIL_PADS, Rejected, Tools
@@ -237,7 +237,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("project")
     p.add_argument("run")
-    p.add_argument("--policy", choices=[*policies.POLICIES, "model"], default="scripted")
+    p.add_argument("--policy", choices=[*policies.POLICIES, "model", "manager-gemma"], default="scripted")
     p.add_argument("--model", help="model name on the server, for --policy model")
     p.add_argument("--images", action=argparse.BooleanOptionalAction, default=True, help="show the model pictures of the board")
     p.add_argument("--reasoning", default="none", help="reasoning_effort sent to the server; empty to leave it out")
@@ -247,10 +247,12 @@ def main():
     for f in dataclasses.fields(Limits):
         p.add_argument("--" + f.name.replace("_", "-"), type=f.type, default=f.default)
     a = p.parse_args()
+    if a.policy in ("model", "manager-gemma") and not a.model:
+        p.error(f"--policy {a.policy} needs --model")
     if a.policy == "model":
-        if not a.model:
-            p.error("--policy model needs --model")
         policy = Model(a.model, a.seed, a.images, a.reasoning, a.url)
+    elif a.policy == "manager-gemma":
+        policy = policies.Manager(a.seed, GemmaEscape(Model(a.model, a.seed, a.images, a.reasoning, a.url)))
     else:
         policy = policies.POLICIES[a.policy](a.seed)
     limits = dataclasses.replace(Limits(**{f.name: getattr(a, f.name) for f in dataclasses.fields(Limits)}), **getattr(policy, "limits", {}))

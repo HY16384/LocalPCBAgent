@@ -147,8 +147,8 @@ class Model:
         except Rejected as e:
             self._answer({"ok": False, "reason": str(e)})
 
-    def _ask(self):
-        body = dict(model=self.model, messages=self.messages, tools=tools(self.images), seed=self.seed * 100_000 + self.requests, temperature=0.3,
+    def _ask(self, offered=None):
+        body = dict(model=self.model, messages=self.messages, tools=offered or tools(self.images), seed=self.seed * 100_000 + self.requests, temperature=0.3,
                     max_tokens=1024 if self.reasoning == "none" else 4096)   # a tool call needs under 400; a model stuck in a loop never stops
         if self.reasoning:
             body["reasoning_effort"] = self.reasoning
@@ -264,3 +264,128 @@ def state(obs, prev_parts=None):
 def _compass(a, b):
     dx, dy = b[0] - a[0], b[1] - a[1]
     return ("N" if dy < 0 else "S") * (2 * abs(dy) > abs(dx)) + ("W" if dx < 0 else "E") * (2 * abs(dx) > abs(dy)) or "here"
+
+
+ESCAPE_PROMPT = """You get a PCB block that deterministic tools have already placed and routed as well as they can: they are stuck in a local minimum.
+Score = [DRC errors added, open connections, DRC errors, rule violations, routing cost] (lower is better; earlier tiers dominate). Positions are in mm; y points down.
+
+Every part already sits next to the pins it serves. Moving parts "closer to their pins" is not an escape: Mover has done that.
+An escape moves parts OUT OF THE WAY of the stuck net (to another side: N, S, E or W of their pad, or next to another pad they connect to),
+or swaps parts whose connections cross.
+
+Propose ONE structural escape with the escape tool: move 2-6 parts together, each next to a pad of a part that does not move in the same escape,
+optionally on a side (N, S, E or W of that pad). All of them are lifted at once, so they can swap places and get out of each other's way;
+then a router reroutes their nets and polishes. Good escapes untangle crossing connections, clear parts out of a blocked net's way,
+or turn a group so its pins face their targets. Do not repeat an escape that was already tried.
+
+If no placement change can help (for example a net that cannot be routed whatever the parts do), call escalate with a short diagnosis for the engineer."""
+ESCAPE_TOOLS = [
+    _tool("escape", "Move 2-6 parts together as one structural change.", {"type": "object", "required": ["why", "moves"], "properties": {
+        "why": {"type": "string", "description": "One sentence: what is stuck and how this frees it."},
+        "moves": {"type": "array", "minItems": 2, "maxItems": 6, "items": {"type": "object", "required": ["ref", "pad"], "properties": {
+            "ref": {"type": "string"}, "pad": {"type": "string", "description": "Target pad on a part that stays, e.g. U1.21."},
+            "side": {"type": "string", "description": "N, S, E or W of the pad (optional)."}}}}}}),
+    _tool("escalate", "Give up on placement changes and tell the engineer why.", {"type": "object", "required": ["diagnosis"], "properties": {
+        "diagnosis": {"type": "string", "description": "What blocks the block, in one or two sentences."}}})]
+
+
+def escape_state(obs):
+    """The board for one escape call: what is stuck first, then every part with a target pad for each pin (rails included)."""
+    lines = [f"Best board: score {list(obs['best'])}."]
+    for title, rows in (("Stuck (open connections and DRC errors)", obs["problems"]), ("Rule violations", obs["constraint_violations"])):
+        lines += [title + ":", *("- " + r for r in rows)] if rows else []
+    if obs["suspects"]:
+        s = obs["suspects"][0]
+        lines += [f"Worst net: {s['net']}" + (" (OPEN)" if s["open"] else "") + f", {s['length_mm']:.1f} mm and {s['vias']} vias against {s['ideal_mm']:.1f} mm ideal.",
+                  f"- In its way: {', '.join(_blk(w) for w in s['in_the_way'][:6]) or 'nothing'}.",
+                  f"- Movable parts in its way: {', '.join(s.get('blocking_parts') or []) or 'none'}."]
+        lines += ["Other nets with a detour (len mm | vias | ideal mm | movable parts in the way):"] + [
+            f"- {r['net']}: " + ("OPEN | " if r["open"] else "") + f"{r['length_mm']:.1f} | {r['vias']} | {r['ideal_mm']:.1f} | {', '.join(r.get('blocking_parts') or []) or 'none'}"
+            for r in obs["suspects"][1:6] if r["open"] or r["excess_mm"] > 1]
+    for f in obs["focus"][:1]:
+        lines += [f"Movable parts near {f['net']}: " + (", ".join(f"{r} ({x:.1f},{y:.1f})" for r, (x, y) in f["movable_parts_nearby"].items()) or "none") + "."]
+    if obs.get("crossings"):
+        lines += ["Crossing connections (swap these parts): " + "; ".join(f"{c['a']} ({c['net_a']}) x {c['b']} ({c['net_b']})" for c in obs["crossings"])]
+    def pin(c, signal):   # a rail pin names a pad only on parts that have nothing else, such as decoupling caps: a pull-up belongs at its signal pin
+        far = f" -> {c['nearest']} {c['mm']} {_compass(c['pad'], c['at'])}"
+        return f"{c['pin']}: {c['net']}" + (" (rail)" + far * (not signal) if c["pins"] > 4 else far)
+    lines += ["Parts (centre, rotation; pin: net -> a target pad, mm, direction; signal pins first):"] + [
+        f"- {p['ref']} ({p['at'][0]:.1f},{p['at'][1]:.1f}) {p['angle']:.0f}°; "
+        + "; ".join(pin(c, any(x["pins"] <= 4 for x in p["connects"])) for c in sorted(p["connects"], key=lambda c: c["pins"]))
+        for p in obs["parts"] if p["ref"] in obs["movable"]]
+    return "\n".join(lines + ["Copper layers: " + ", ".join(obs["layers"])])
+
+
+class GemmaEscape:
+    """An escape source for the Manager backed by a local model. Every call is a fresh, short conversation (one picture, the board as text,
+    the escapes tried so far), so the server never drops old messages and reads every picture again."""
+    name = "gemma"
+
+    def __init__(self, m, tries=3):
+        self.m, self.tries, self.tried, self.pending = m, tries, [], None
+        self.stats = m.stats
+
+    @property
+    def note(self):
+        return self.m.note
+
+    def describe(self):
+        return dict(model=self.m.model, seed=self.m.seed, images=self.m.images, reasoning=self.m.reasoning,
+                    prompt=hashlib.sha256(json.dumps([ESCAPE_PROMPT, ESCAPE_TOOLS]).encode()).hexdigest()[:12])
+
+    def _outcome(self, obs):
+        """How the last escape went, from the loop's history and the best score."""
+        moves, best = self.pending
+        self.pending = None
+        tx = next((h for h in reversed(obs.get("history") or []) for e in h["edits"][:1] if e.get("tool") == "place_group" and e.get("args", {}).get("moves") == moves), None)
+        e = tx["edits"][0] if tx else {}
+        if e and not e.get("ok"):
+            return f"refused: {e.get('reason', '')[:120]}"
+        scored = f"scored {list(tx['score'])} against best {list(best)}" if tx and tx.get("score") else "changed nothing that counted"
+        return f"{scored}: improved the best score to {list(obs['best'])}" if obs["best"] < best else f"{scored}; undone"
+
+    def _check(self, args, obs):
+        moves = args.get("moves")
+        if not isinstance(moves, list) or not 2 <= len(moves) <= 6 or not all(isinstance(x, dict) for x in moves):
+            return "moves must be a list of 2-6 objects"
+        refs = [x.get("ref") for x in moves]
+        if bad := [r for r in refs if r not in obs["movable"]]:
+            return f"these parts may not move: {bad}; movable: {obs['movable']}"
+        if len(set(refs)) < len(refs):
+            return "each part may appear only once"
+        if bad := [x.get("pad") for x in moves if not isinstance(x.get("pad"), str) or "." not in x["pad"] or x["pad"].rsplit(".", 1)[0] in refs]:
+            return f"target pads must look like U1.21 and belong to a part that does not move in this escape: {bad}"
+        if bad := [x["side"] for x in moves if x.get("side") not in (None, "N", "S", "E", "W")]:
+            return f"side must be N, S, E or W: {bad}"
+        if crowd := [p for p, n in collections.Counter(x["pad"] for x in moves).items() if n > 2]:
+            return f"more than 2 parts aimed at the same pad {crowd}: spread them over different pads or sides"
+        key = lambda mv: sorted((x.get("ref"), x.get("pad"), x.get("side")) for x in mv)
+        if how := next((how for mv, how in self.tried if key(mv) == key(moves)), None):
+            return f"this exact escape was already tried and {how}. Propose a different one: other parts, pads or sides"
+        return None
+
+    def propose(self, obs):
+        if self.pending:
+            self.tried.append((self.pending[0], self._outcome(obs)))
+        tried = ["Escapes tried so far:", *(f"- {json.dumps(mv)} -> {how}" for mv, how in self.tried)] if self.tried else []
+        self.m.messages = [{"role": "system", "content": ESCAPE_PROMPT}, {"role": "user", "content": "\n".join([escape_state(obs), *tried])}]
+        if self.m.images and obs["suspects"]:
+            row = obs["suspects"][0]
+            self.m._picture(obs, dict(target=row["net"], blockers=row["blocking_nets"][:3]))
+        for _ in range(self.tries):
+            try:
+                name, args = self.m._ask(ESCAPE_TOOLS)
+            except BadReply as e:
+                self.stats["invalid_replies"] += 1
+                self.m.messages.append({"role": "user", "content": f"That was not a usable tool call ({e}). Call escape or escalate."})
+                continue
+            if name == "escalate":
+                return {"escalate": str(args.get("diagnosis", ""))[:500]}
+            why = self._check(args, obs) if name == "escape" else f"unknown tool {name}; call escape or escalate"
+            if not why:
+                moves = [{k: x[k] for k in ("ref", "pad", "side") if x.get(k)} for x in args["moves"]]
+                self.pending, self.m.note = (moves, obs["best"]), str(args.get("why", ""))[:500]   # the loop logs the note
+                return {"moves": moves}
+            self.stats["invalid_replies"] += 1
+            self.m._answer({"ok": False, "reason": why})
+        return None

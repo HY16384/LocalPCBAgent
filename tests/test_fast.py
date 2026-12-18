@@ -137,6 +137,20 @@ class Fast(unittest.TestCase):
         self.assertEqual(m.act(obs(worse, "kept"))[0], "revert")   # 4th miss ends fast and reverts the kept edit before escapes
         self.assertEqual((m.phase, m.act(obs(best, "reverted_to_best"))[0]), ("escape", "escalate"))
 
+    def test_manager_fast_small_gains_do_not_reset_stall(self):
+        """A 0.2 mm gain resets drift (so it isn't reverted) but must not reset STALL; a >=1.0 mm gain or higher-tier improvement does."""
+        suspects = [dict(net=f"N{i}", open=False, length_mm=10.0, vias=0, ideal_mm=4.0, blocking_nets=[]) for i in range(6)]
+        obs = lambda b, verdict: dict(results=[], parts=[], movable=[], suspects=suspects, score=b, best=b,
+                                      history=[dict(edits=[dict(ok=True)], verdict=verdict, score=b)] if verdict else [])
+        m = policies.Manager()
+        self.assertEqual(m.act(obs((0, 0, 0, 0, 100.0), None))[0], "reroute_net")
+        for i in range(3):
+            b = (0, 0, 0, 0, 100.0 - 0.2 * (i + 1))   # 0.2 mm per edit: < MIN_GAIN (1.0 mm)
+            self.assertEqual(m.act(obs(b, "best"))[0], "reroute_net")
+            self.assertEqual((m.streak, m.drift), (i + 1, 0))
+        self.assertEqual(m.act(obs((0, 0, 0, 0, 99.2), "best"))[0], "escalate")   # 4th small gain hits STALL -> escape (escalates with no movable parts)
+        self.assertEqual((m.phase, m.streak, m.drift), ("escape", 4, 0))
+
     def test_manager_done_despite_old_errors(self):
         """Errors the board started with don't keep the Manager from stopping on a clean block."""
         clean = dict(results=[], parts=[], movable=[], history=[], best=(0, 0, 8, 0, 9.), score=(0, 0, 8, 0, 9.),
@@ -177,6 +191,10 @@ class Fast(unittest.TestCase):
         added = {**obs, "score": (6, 0, 6, 0, 9.), "history": [dict(edits=[dict(ok=True)], verdict="kept", score=None)]}
         self.assertEqual([p.act(added)[0], *(p.act(obs) for _ in range(2))],
                          ["place_near", ("place_near", {"ref": "R2", "pad": "R1.2"}), ("place_near", {"ref": "R3", "pad": "U1.3"})])
+        p = policies.Mover()
+        p.act(obs)
+        more_open = {**obs, "score": (0, 2, 0, 0, 9.), "history": [dict(edits=[dict(ok=True)], verdict="kept", score=None)]}
+        self.assertEqual(p.act(more_open)[0], "place_near")   # a batch that left more open connections: one at a time
 
     def test_mover_places_a_part_whose_hint_failed(self):
         p = policies.Mover()
@@ -769,6 +787,59 @@ class Fast(unittest.TestCase):
         why = [x["result"]["reason"] for x in log if x.get("tool") == "move_component"]
         self.assertEqual([w.startswith("already tried") for w in why], [False, False, True])   # only on an unchanged board
 
+
+    def test_gemma_escape_against_a_fake_server(self):
+        """A bad escape is answered and corrected; the next call starts afresh with what the first escape did; escalate ends it."""
+        call = lambda name, args: (200, {"choices": [{"message": {"content": "", "tool_calls": [
+            {"id": "c", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}], "usage": {"prompt_tokens": 5}})
+        moves = [{"ref": "R1", "pad": "U1.1", "side": "N"}, {"ref": "C1", "pad": "U1.2"}]
+        replies = iter([call("escape", {"why": "x", "moves": [{"ref": "J1", "pad": "U1.1"}, {"ref": "R1", "pad": "U1.2"}]}),   # J1 may not move
+                        call("escape", {"why": "untangle", "moves": moves}), call("escape", {"why": "again", "moves": moves[::-1]}),   # a repeat
+                        call("escalate", {"diagnosis": "USB pair cannot couple"})])
+        seen = []
+
+        class Fake(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                code, body = next(replies)
+                self.send_response(code)
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+
+            def log_message(self, *_):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        obs = dict(goal="Fix the block.", nets=["SIG"], movable=["R1", "C1"], bbox=None, layers=["F.Cu"], score=(0, 1, 0, 0, 9.), best=(0, 1, 0, 0, 9.),
+                   edits_left=3, problems=["open: SIG"], constraint_violations=[], crossings=[], focus=[], history=[],
+                   suspects=[dict(net="SIG", open=True, length_mm=0.0, vias=0, ideal_mm=4.0, excess_mm=0.0, in_the_way=["track of GND"], blocking_parts=["C1"], blocking_nets=["GND"])],
+                   parts=[dict(ref="C1", at=[1.0, 2.0], angle=0, connects=[dict(pin="1", net="+1V8", pins=14, nearest="U1.12", mm=2.1, pad=[1, 2], at=[0, 0])]),
+                          dict(ref="R1", at=[3.0, 2.0], angle=0, connects=[dict(pin="1", net="+1V8", pins=14, nearest="U1.12", mm=1.0, pad=[3, 2], at=[0, 0]),
+                                                                            dict(pin="2", net="/SDA", pins=2, nearest="U1.3", mm=1.5, pad=[3, 2], at=[3, 0])])])
+        g = model.GemmaEscape(model.Model("fake", images=False, url=f"http://127.0.0.1:{server.server_port}/v1"))
+        self.assertEqual(g.propose(obs), {"moves": moves})
+        self.assertEqual(g.note, "untangle")   # the loop logs it
+        self.assertIn("may not move", seen[1]["messages"][-1]["content"])
+        done = dict(edits=[dict(tool="place_group", args={"moves": moves}, ok=True)], verdict="kept", score=(0, 3, 0, 0, 12.))
+        self.assertEqual(g.propose({**obs, "history": [done]}), {"escalate": "USB pair cannot couple"})
+        last = seen[2]["messages"]
+        self.assertEqual([m["role"] for m in last], ["system", "user"])   # a fresh conversation
+        self.assertIn("scored [0, 3, 0, 0, 12.0] against best [0, 1, 0, 0, 9.0]; undone", last[1]["content"])   # how far off it went
+        text = seen[0]["messages"][1]["content"]
+        self.assertTrue(text.index("Worst net: SIG (OPEN)") < text.index("Parts"))   # what is stuck comes first
+        self.assertIn("Movable parts in its way: C1", text)
+        self.assertIn("C1 (1.0,2.0) 0°; 1: +1V8 (rail) -> U1.12 2.1", text)   # a decoupling cap's rail pin names a pad to move next to
+        self.assertIn("R1 (3.0,2.0) 0°; 2: /SDA -> U1.3 1.5 N; 1: +1V8 (rail)\n", text)   # a pull-up: signal first, no rail pad to pile onto
+        crowd = [{"ref": r, "pad": "U1.3"} for r in ("R1", "C1", "R2")]
+        self.assertIn("same pad", g._check({"moves": crowd}, {**obs, "movable": ["R1", "C1", "R2"]}))
+        self.assertNotIn("Edits left", text)
+        self.assertIn("already tried", seen[3]["messages"][-1]["content"])   # the repeat is refused before it costs an escape
+        self.assertEqual([t["function"]["name"] for t in seen[2]["tools"]], ["escape", "escalate"])
+        m = policies.Manager(escape=mock.Mock(name="x", propose=lambda o: {"escalate": "USB pair cannot couple"}))
+        m.phase = "escape"
+        self.assertEqual(m.act({**obs, "results": []})[1]["reason"].split(": ", 1)[1], "USB pair cannot couple")   # the Manager passes the diagnosis on
 
     def test_decoupling_cap_orientation_in_near(self):
         """A 2-pin decoupling cap (+1V8 shared rail with >4 pads + GND zone net) points its GND pad away from the target chip."""

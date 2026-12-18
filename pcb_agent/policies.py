@@ -69,7 +69,7 @@ class Mover(Scripted):
     a batch that fails or adds DRC errors is placed again one part at a time.
     The spec's macro_hints go first, one at a time, and choose the pad and side for their parts; a hint that fails leaves its part to the usual rule."""
     name = "mover"
-    BATCH = 6   # place_group's limit
+    BATCH = 4   # 6 (place_group's limit) lifted half of charger-near's buck at once and tangled it
 
     def __init__(self, seed=0):
         super().__init__(seed)
@@ -78,7 +78,8 @@ class Mover(Scripted):
     def act(self, obs):
         if not obs["results"]:
             last = (obs.get("history") or [None])[-1]
-            if self.trying and last and (_failed(last) or last["verdict"] == "reverted_to_best" or obs["score"][0] > obs["best"][0]):
+            if self.trying and last and (_failed(last) or last["verdict"] == "reverted_to_best" or obs["score"][0] > obs["best"][0]
+                                         or len(self.trying) > 1 and obs["score"][1] > obs["best"][1]):   # a batch that left more open connections too
                 self.placed -= self.trying   # its last try led nowhere (a Manager's revert included): place each part on its own
                 self.single |= self.trying
             self.trying = set()
@@ -165,15 +166,25 @@ class Manager:
     """Milestone 3's plain-Python Manager. Fast pass: Mover, then Scripted, until Scripted runs out of ideas or STALL transactions bring nothing.
     Then, until the board is good enough, up to `escapes` structural escapes: one place_group from the escape source,
     `polish` Scripted transactions on top, and back to the best board unless the window ends on it."""
-    STALL = 4         # transactions without a new best that end the fast pass
+    STALL = 4         # transactions without significant progress that end the fast pass
     DRIFT = 3         # fast-pass transactions without a new best after which the Manager goes back to the best board, as the loop does by default
+    MIN_GAIN = 1.0    # minimum routing-cost drop (mm) that resets STALL once higher tiers match
     EXCESS = 1.25     # good enough: routing cost of the worst nets at most this many times their ideal length
     limits = dict(max_non_improving=10 ** 6, stall_limit=10 ** 6, transactions=10 ** 6)   # the Manager decides when to go back and stop; time limits the run
 
-    def __init__(self, seed=0, escape=None, escapes=4, polish=3):
+    def __init__(self, seed=0, escape=None, escapes=3, polish=3):
         self.escape, self.escapes, self.polish = escape or RandomEscape(seed), escapes, polish
         self.name = f"manager-{self.escape.name}"
-        self.fast, self.phase, self.streak, self.drift, self.window = Mover(seed), "fast", 0, 0, None
+        self.fast, self.phase, self.streak, self.drift, self.mark, self.window = Mover(seed), "fast", 0, 0, None, None
+        if hasattr(self.escape, "stats"):   # a model's tokens and replies go into the loop's log
+            self.stats = self.escape.stats
+
+    @property
+    def note(self):
+        return getattr(self.escape, "note", None)
+
+    def describe(self):
+        return dict(escape=self.escape.name, escapes=self.escapes, polish=self.polish, **(self.escape.describe() if hasattr(self.escape, "describe") else {}))
 
     @staticmethod
     def good_enough(obs):
@@ -188,8 +199,17 @@ class Manager:
             return "submit", {}   # one edit per transaction, as Scripted and Mover
         last = (obs.get("history") or [None])[-1]
         if self.phase == "fast":
-            if not last or last["verdict"] == "best":
+            if self.mark is None:
+                self.mark = obs["best"]
+            if not last:
                 self.streak = self.drift = 0
+            elif last["verdict"] == "best":
+                self.drift = 0
+                if obs["best"][:-1] < self.mark[:-1] or self.mark[-1] - obs["best"][-1] >= self.MIN_GAIN:
+                    self.streak = 0
+                    self.mark = obs["best"]
+                else:
+                    self.streak += 1
             elif last["verdict"] != "reverted_to_best":
                 self.streak += 1
                 self.drift += 1
@@ -199,6 +219,7 @@ class Manager:
             name, args = self.fast.act(obs)
             if name in ("place_near", "place_group"):
                 self.streak = 0   # still placing: no stall yet
+                self.mark = obs["best"]
             if name != "escalate" and self.streak < self.STALL:
                 return name, args
             self.phase = "escape"
@@ -219,6 +240,8 @@ class Manager:
             return "escalate", {"reason": "escapes used up"}
         if not (plan := self.escape.propose(obs)):
             return "escalate", {"reason": f"the {self.escape.name} escape source has nothing to propose"}
+        if "escalate" in plan:   # the packet for the engineer: the source's diagnosis; the log has the score and the board
+            return "escalate", {"reason": f"the {self.escape.name} escape source escalates: {plan['escalate']}"}
         self.escapes -= 1
         self.window = (obs["best"], Scripted(), self.polish)
         return "place_group", plan
