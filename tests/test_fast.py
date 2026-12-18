@@ -89,6 +89,95 @@ class Fast(unittest.TestCase):
         for bad in ({"ref": "C1", "near": "C1.2"}, {"ref": "R999", "near": "C2.1"}):
             self.assertRaises(ValueError, Spec(macro_hints=[bad]).check, t.board, t.classes)
 
+    def test_manager_fast_pass_then_escapes(self):
+        """Mover places, Scripted runs out of ideas, one net stays open: a refused escape gets no polish, a worse one is reverted, then stop."""
+        link = lambda pad, mm: dict(net="N" + pad, pins=2, nearest=pad, mm=mm)
+        parts = [dict(ref="R1", connects=[link("U1.1", 9.0), link("U1.2", 3.0)]), dict(ref="R2", connects=[link("U1.3", 5.0)])]
+        best = (0, 1, 0, 0, 9.)
+        obs = lambda score=best, *hist: dict(results=[], parts=parts, movable=["R1", "R2"], suspects=[], score=score, best=best, history=list(hist))
+        tx = lambda verdict, ok=True: dict(edits=[dict(ok=ok)], verdict=verdict, score=None)
+        m = policies.Manager(seed=1, escapes=2, polish=2)
+        acts = [m.act(obs()), m.act(obs(best, tx("best")))]
+        self.assertEqual([a[0] for a in acts], ["place_group", "place_group"])   # Mover's batch, then the first escape
+        self.assertEqual({mv["ref"] for mv in acts[1][1]["moves"]}, {"R1", "R2"})
+        self.assertTrue(all(mv["pad"].startswith("U1.") for mv in acts[1][1]["moves"]))   # never a pad of a part that moves too
+        self.assertEqual(m.act(obs(best, tx("no_change", ok=False)))[0], "place_group")    # refused: no polish, the next escape
+        self.assertEqual(m.act(obs((0, 1, 0, 0, 12.), tx("kept")))[0], "revert")           # polish has nothing to do; the window ended worse
+        self.assertEqual(m.act(obs(best, tx("reverted_to_best"))), ("escalate", {"reason": "escapes used up"}))
+
+    def test_random_escape_draws_again(self):
+        """R1 and R2 only reach each other; a draw of just those two must not end the run while R3 could move."""
+        c = lambda pad: [dict(net="N", pins=2, nearest=pad, mm=3.0)]
+        obs = dict(parts=[dict(ref="R1", connects=c("R2.1")), dict(ref="R2", connects=c("R1.1")), dict(ref="R3", connects=c("U1.1"))], movable=["R1", "R2", "R3"])
+        self.assertTrue(all(policies.RandomEscape(seed).propose(obs) for seed in range(30)))
+
+    def test_manager_reverts_new_errors_in_the_fast_pass(self):
+        """hat-charger-far: Mover's first move added 6 errors; later moves must not build on that board."""
+        parts = [dict(ref=r, connects=[dict(net="N", pins=2, nearest="U1.1", mm=9.0)]) for r in ("R1", "R2")]
+        o = dict(results=[], parts=parts, movable=["R1", "R2"], suspects=[], best=(0, 6, 0, 0, 9.), history=[])
+        m = policies.Manager()
+        self.assertEqual(m.act({**o, "score": o["best"]})[0], "place_group")
+        self.assertEqual(m.act({**o, "score": (6, 3, 6, 0, 9.), "history": [dict(edits=[dict(ok=True)], verdict="kept", score=None)]})[0], "revert")
+        self.assertEqual(m.act({**o, "score": o["best"], "history": [dict(edits=[], verdict="reverted_to_best", score=None)]})[0], "place_near")
+        self.assertEqual((m.streak, m.drift), (0, 0))
+
+    def test_manager_fast_revert_does_not_count_toward_stall(self):
+        """A revert in the fast pass resets drift and must not eat one of the STALL polish attempts."""
+        best = (0, 0, 0, 0, 10.)
+        worse = (0, 0, 0, 0, 12.)
+        suspects = [dict(net=f"N{i}", open=False, length_mm=10.0, vias=0, ideal_mm=4.0, blocking_nets=[]) for i in range(5)]
+        obs = lambda score, verdict: dict(results=[], parts=[], movable=[], suspects=suspects, score=score, best=best,
+                                          history=[dict(edits=[dict(ok=True)], verdict=verdict, score=None)] if verdict else [])
+        m = policies.Manager()
+        calls = [m.act(obs(best, None))[0]]
+        calls += [m.act(obs(worse, "kept"))[0] for _ in range(3)]   # 3 non-improving polish edits -> revert on the 3rd check
+        self.assertEqual(calls, ["reroute_net", "reroute_net", "reroute_net", "revert"])
+        self.assertEqual(m.act(obs(best, "reverted_to_best"))[0], "reroute_net")   # 4th polish edit still runs; drift is 0
+        self.assertEqual((m.streak, m.drift, m.phase), (3, 0, "fast"))
+        self.assertEqual(m.act(obs(worse, "kept"))[0], "revert")   # 4th miss ends fast and reverts the kept edit before escapes
+        self.assertEqual((m.phase, m.act(obs(best, "reverted_to_best"))[0]), ("escape", "escalate"))
+
+    def test_manager_done_despite_old_errors(self):
+        """Errors the board started with don't keep the Manager from stopping on a clean block."""
+        clean = dict(results=[], parts=[], movable=[], history=[], best=(0, 0, 8, 0, 9.), score=(0, 0, 8, 0, 9.),
+                     suspects=[dict(net="N", open=False, length_mm=5.0, vias=0, ideal_mm=4.5, blocking_nets=[])])
+        m = policies.Manager()
+        acts = [m.act(clean) for _ in range(2)]
+        self.assertEqual(acts[0], ("reroute_net", {"net": "N"}))
+        self.assertTrue(acts[1][0] == "escalate" and acts[1][1]["reason"].startswith("done"))
+
+    def test_loop_reverts_when_the_policy_asks(self):
+        empty = {"violations": [], "unconnected_items": []}
+        scores = iter([(0, 0, 0, 0, 10), (0, 0, 0, 0, 12)])
+
+        class EditThenRevert:
+            name, n = "x", 0
+
+            def act(self, obs):
+                self.n += 1
+                return ("edit", {}) if self.n == 1 else ("submit", {}) if self.n == 2 else ("revert", {}) if self.n == 3 else ("escalate", {})
+
+        def edit(tools, name, args):
+            tools.pcb.write_text(tools.pcb.read_text() + " ")
+            return {"changed": True}
+        with mock.patch.object(loop, "score", lambda *_: next(scores, (0, 0, 0, 0, 10))), mock.patch.object(loop, "drc", lambda *a, **k: empty), \
+                mock.patch.object(Tools, "_drc", lambda *_: empty), mock.patch.object(Tools, "call", edit):
+            loop.Harness(self.src, self.dir / "run", loop.Limits(max_non_improving=99)).run(EditThenRevert())
+        verdicts = [json.loads(l).get("verdict") for l in (self.dir / "run/log.jsonl").read_text().splitlines() if '"verdict"' in l]
+        self.assertEqual(verdicts[:2], ["kept", "reverted_to_best"])
+        self.assertEqual((self.dir / "run/work/b.kicad_pcb").read_text(), BOARD)   # the worse edit is gone
+
+    def test_mover_batches_then_falls_back(self):
+        """Parts go together in one place_group; after a batch that added errors, one at a time. A target pad never belongs to a part in the batch."""
+        c = lambda pad, mm: [dict(net="N" + pad, pins=2, nearest=pad, mm=mm)]
+        parts = [dict(ref="R1", connects=c("U1.1", 9.0)), dict(ref="R2", connects=c("R1.2", 8.0)), dict(ref="R3", connects=c("U1.3", 5.0))]
+        obs = dict(results=[], parts=parts, history=[], score=(0, 0, 0, 0, 9.), best=(0, 0, 0, 0, 9.))
+        p = policies.Mover()
+        self.assertEqual(p.act(obs), ("place_group", {"moves": [{"ref": "R1", "pad": "U1.1"}, {"ref": "R3", "pad": "U1.3"}]}))
+        added = {**obs, "score": (6, 0, 6, 0, 9.), "history": [dict(edits=[dict(ok=True)], verdict="kept", score=None)]}
+        self.assertEqual([p.act(added)[0], *(p.act(obs) for _ in range(2))],
+                         ["place_near", ("place_near", {"ref": "R2", "pad": "R1.2"}), ("place_near", {"ref": "R3", "pad": "U1.3"})])
+
     def test_mover_places_a_part_whose_hint_failed(self):
         p = policies.Mover()
         part = dict(ref="C1", connects=[dict(mm=9.0, pins=2, nearest="J1.1")])

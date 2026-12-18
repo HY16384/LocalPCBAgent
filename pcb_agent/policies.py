@@ -65,29 +65,43 @@ def places(parts):
 class Mover(Scripted):
     """A tougher baseline for placement: put each part, farthest first, next to a pad it connects to, then route like Scripted.
     The pad is on its smallest net: a resistor belongs at the pin it serves, not anywhere on a shared supply.
-    The spec's macro_hints go first and choose the pad and side for their parts; a hint that fails leaves its part to the usual rule."""
+    Parts go in batches of up to BATCH with place_group, so shared rails are routed once per batch, not once per part;
+    a batch that fails or adds DRC errors is placed again one part at a time.
+    The spec's macro_hints go first, one at a time, and choose the pad and side for their parts; a hint that fails leaves its part to the usual rule."""
     name = "mover"
+    BATCH = 6   # place_group's limit
 
     def __init__(self, seed=0):
         super().__init__(seed)
-        self.placed, self.hinted, self.trying = set(), set(), None
+        self.placed, self.hinted, self.single, self.trying = set(), set(), set(), set()
 
     def act(self, obs):
         if not obs["results"]:
-            if self.trying and (last := (obs.get("history") or [None])[-1]) and (
-                    last["verdict"] in ("no_change", "finish_failed") or not all(e.get("ok") for e in last["edits"])):
-                self.placed.discard(self.trying)   # the hint led nowhere: a soft hint, so place the part as if it had none
-            self.trying = None
+            last = (obs.get("history") or [None])[-1]
+            if self.trying and last and (_failed(last) or last["verdict"] == "reverted_to_best" or obs["score"][0] > obs["best"][0]):
+                self.placed -= self.trying   # its last try led nowhere (a Manager's revert included): place each part on its own
+                self.single |= self.trying
+            self.trying = set()
             for h in obs.get("hints") or []:
                 if h["ref"] not in self.hinted:
                     self.hinted.add(h["ref"])
                     self.placed.add(h["ref"])
-                    self.trying = h["ref"]
+                    self.trying = {h["ref"]}
                     return "place_near", {"ref": h["ref"], "pad": h["near"], **({"side": h["side"]} if h.get("side") else {})}
-            for ref, pad in places(obs["parts"]):
-                if ref not in self.placed:
-                    self.placed.add(ref)
-                    return "place_near", {"ref": ref, "pad": pad}
+            todo = [(r, p) for r, p in places(obs["parts"]) if r not in self.placed]
+            batch = []
+            for r, p in todo:   # place_group wants each target pad on a part that doesn't move in the same group
+                if r not in self.single and len(batch) < self.BATCH and p.rsplit(".", 1)[0] not in {x for x, _ in batch} \
+                        and r not in {q.rsplit(".", 1)[0] for _, q in batch}:
+                    batch.append((r, p))
+            if len(batch) > 1:
+                self.trying = {r for r, _ in batch}
+                self.placed |= self.trying
+                return "place_group", {"moves": [{"ref": r, "pad": p} for r, p in batch]}
+            if todo:
+                ref, pad = todo[0]
+                self.placed.add(ref)
+                return "place_near", {"ref": ref, "pad": pad}
         return super().act(obs)
 
 
@@ -121,4 +135,94 @@ class Random:
         return "reroute_net", {"net": r.choice(obs["nets"]), "via_cost": r.choice([1, 3, 7.5, 15, 30])}
 
 
+class RandomEscape:
+    """The control for escape sources: 2-3 movable parts, each next to a random pad it connects to on a part that stays, on a random side."""
+    name = "random"
+
+    def __init__(self, seed=0):
+        self.rng = random.Random(seed)
+
+    def propose(self, obs):
+        r = self.rng
+        parts = [p for p in obs["parts"] if p["connects"] and p["ref"] in obs["movable"]]
+        for _ in range(10 if len(parts) > 1 else 0):   # one unlucky draw (parts that only reach each other) must not end the run
+            group = r.sample(parts, min(len(parts), r.randint(2, 3)))
+            refs, moves = {p["ref"] for p in group}, []
+            for p in group:
+                if pads := [c["nearest"] for c in p["connects"] if c["nearest"].rsplit(".", 1)[0] not in refs]:
+                    moves.append({"ref": p["ref"], "pad": r.choice(pads), **({"side": s} if (s := r.choice("NSEW-")) != "-" else {})})
+            if len(moves) > 1:
+                return {"moves": moves}
+        return None
+
+
+def _failed(last):
+    """The last transaction changed nothing that stayed: refused, no change or unfinished."""
+    return last["verdict"] in ("no_change", "finish_failed") or not all(e.get("ok") for e in last["edits"])
+
+
+class Manager:
+    """Milestone 3's plain-Python Manager. Fast pass: Mover, then Scripted, until Scripted runs out of ideas or STALL transactions bring nothing.
+    Then, until the board is good enough, up to `escapes` structural escapes: one place_group from the escape source,
+    `polish` Scripted transactions on top, and back to the best board unless the window ends on it."""
+    STALL = 4         # transactions without a new best that end the fast pass
+    DRIFT = 3         # fast-pass transactions without a new best after which the Manager goes back to the best board, as the loop does by default
+    EXCESS = 1.25     # good enough: routing cost of the worst nets at most this many times their ideal length
+    limits = dict(max_non_improving=10 ** 6, stall_limit=10 ** 6, transactions=10 ** 6)   # the Manager decides when to go back and stop; time limits the run
+
+    def __init__(self, seed=0, escape=None, escapes=4, polish=3):
+        self.escape, self.escapes, self.polish = escape or RandomEscape(seed), escapes, polish
+        self.name = f"manager-{self.escape.name}"
+        self.fast, self.phase, self.streak, self.drift, self.window = Mover(seed), "fast", 0, 0, None
+
+    @staticmethod
+    def good_enough(obs):
+        """On the best board: no errors added, nothing open, no rule broken (errors the board started with don't count), routes near their ideal."""
+        added, open_, _, rules, _ = obs["best"]
+        rows = [r for r in obs["suspects"] if not r["open"]]
+        cost, ideal = sum(r["length_mm"] + 7.5 * r["vias"] for r in rows), sum(r["ideal_mm"] for r in rows)
+        return not (added or open_ or rules) and (not ideal or cost <= Manager.EXCESS * ideal)
+
+    def act(self, obs):
+        if obs["results"]:
+            return "submit", {}   # one edit per transaction, as Scripted and Mover
+        last = (obs.get("history") or [None])[-1]
+        if self.phase == "fast":
+            if not last or last["verdict"] == "best":
+                self.streak = self.drift = 0
+            elif last["verdict"] != "reverted_to_best":
+                self.streak += 1
+                self.drift += 1
+            if obs["score"] != obs["best"] and (obs["score"][0] > obs["best"][0] or self.drift >= self.DRIFT):
+                self.drift = 0   # never build on a board with new DRC errors: it can't beat the best, so every later move would be lost
+                return "revert", {"reason": "the last edit added DRC errors" if obs["score"][0] > obs["best"][0] else f"{self.DRIFT} transactions without a better board"}
+            name, args = self.fast.act(obs)
+            if name in ("place_near", "place_group"):
+                self.streak = 0   # still placing: no stall yet
+            if name != "escalate" and self.streak < self.STALL:
+                return name, args
+            self.phase = "escape"
+        if self.window:   # inside an escape: polish, then judge the window
+            base, polisher, left = self.window
+            self.window = None
+            if not (left == self.polish and _failed(last)) and left:   # a refused escape gets no polish
+                self.window = (base, polisher, left - 1)
+                name, args = polisher.act(obs)
+                if name != "escalate":
+                    return name, args
+                self.window = None
+        if obs["score"] != obs["best"]:
+            return "revert", {"reason": "back to the best board"}
+        if self.good_enough(obs):
+            return "escalate", {"reason": "done: no errors added, nothing open, no rule broken, and routes near their ideal length"}
+        if self.escapes <= 0:
+            return "escalate", {"reason": "escapes used up"}
+        if not (plan := self.escape.propose(obs)):
+            return "escalate", {"reason": f"the {self.escape.name} escape source has nothing to propose"}
+        self.escapes -= 1
+        self.window = (obs["best"], Scripted(), self.polish)
+        return "place_group", plan
+
+
 POLICIES = {p.name: p for p in (Scripted, Mover, Random)}
+POLICIES["manager-random"] = Manager

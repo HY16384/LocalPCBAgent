@@ -120,6 +120,10 @@ class Harness:
                         verdict, non_improving = "reverted_to_best", 0
                         self.restore(self.best)
                         self.current, self.current_score, self.tools.known = self.best, self.best_score, best_drc
+            elif how == "revert":   # the policy asks for the best board back
+                verdict, new = "reverted_to_best", None
+                self.restore(self.best)
+                self.current, self.current_score, self.tools.known = self.best, self.best_score, best_drc
             else:
                 verdict, new, stall = "no_change" if how == "submit" else how, None, stall + 1
                 self.restore(self.current)
@@ -153,7 +157,7 @@ class Harness:
                 spent.update(extra)
                 extra["note"] = policy.note
             spent["model_ms"] += model_ms
-            if name in ("submit", "abandon", "escalate"):
+            if name in ("submit", "abandon", "escalate", "revert"):
                 self.log(type="control", transaction=n, tool=name, args=args, model_ms=model_ms, **extra)
                 return name, changed, spent
             self.edits += 1
@@ -249,7 +253,7 @@ def main():
         policy = Model(a.model, a.seed, a.images, a.reasoning, a.url)
     else:
         policy = policies.POLICIES[a.policy](a.seed)
-    limits = Limits(**{f.name: getattr(a, f.name) for f in dataclasses.fields(Limits)})
+    limits = dataclasses.replace(Limits(**{f.name: getattr(a, f.name) for f in dataclasses.fields(Limits)}), **getattr(policy, "limits", {}))
     print(json.dumps(Harness(a.project, a.run, limits, Spec.load(a.spec) if a.spec else None).run(policy), indent=1))
 
 
