@@ -130,7 +130,7 @@ async function faults(my,a,b){
   if(b==='work')return plainList('Not checked yet.')
   await new Promise(r=>setTimeout(r,500));if(my!==turn)return   // don't queue KiCad checks while someone steps through
   try{const[x,y]=await Promise.all([a,b].map(snap=>get('/drc'+q({run:run.run,snap}))));if(my!==turn)return
-    if(x.busy||y.busy)return plainList('Exact positions appear once no run is going, so that KiCad does not slow it down.')
+    if(x.busy||y.busy)return plainList('Exact positions appear when KiCad is free: no run is going and no other check is in progress. Pick the step again to retry.')
     bad={A:x,B:y};const key=f=>f.type+f.text,was=new Set(x.map(key));F.replaceChildren()
     for(const f of [...y].sort((m,n)=>(m.kind==='error')-(n.kind==='error')||was.has(key(m))-was.has(key(n)))){const li=el('li',`${f.kind==='open'?'Open':'Error'}${was.has(key(f))?' (also on the left board)':' (new)'}: ${f.kind==='open'?'':f.type.replaceAll('_',' ')+', '}${f.text}`);li.onclick=()=>{view=box(f.p,2.5)||view;paintAll()};F.append(li)}
     for(const t of s.rules)F.append(el('li','Broken rule: '+name(t)));if(!F.children.length)F.append(el('li','Nothing: no open connections and no DRC errors.'));paintAll()

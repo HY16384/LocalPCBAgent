@@ -160,8 +160,12 @@ def answer(path, q):
     if path == "/drc":
         if any(r["live"] for r in runs()):   # KiCad would take time away from the run being measured
             return {"busy": True}
-        with DRC_LOCK:
+        if not DRC_LOCK.acquire(blocking=False):   # waiting would hold one of the browser's few connections, and enough of them freeze the page
+            return {"busy": True}
+        try:
             return faults(pcb, pcb.stat().st_mtime)
+        finally:
+            DRC_LOCK.release()
     raise KeyError(path)
 
 
