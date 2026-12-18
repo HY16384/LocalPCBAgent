@@ -64,15 +64,26 @@ def places(parts):
 
 class Mover(Scripted):
     """A tougher baseline for placement: put each part, farthest first, next to a pad it connects to, then route like Scripted.
-    The pad is on its smallest net: a resistor belongs at the pin it serves, not anywhere on a shared supply."""
+    The pad is on its smallest net: a resistor belongs at the pin it serves, not anywhere on a shared supply.
+    The spec's macro_hints go first and choose the pad and side for their parts; a hint that fails leaves its part to the usual rule."""
     name = "mover"
 
     def __init__(self, seed=0):
         super().__init__(seed)
-        self.placed = set()
+        self.placed, self.hinted, self.trying = set(), set(), None
 
     def act(self, obs):
         if not obs["results"]:
+            if self.trying and (last := (obs.get("history") or [None])[-1]) and (
+                    last["verdict"] in ("no_change", "finish_failed") or not all(e.get("ok") for e in last["edits"])):
+                self.placed.discard(self.trying)   # the hint led nowhere: a soft hint, so place the part as if it had none
+            self.trying = None
+            for h in obs.get("hints") or []:
+                if h["ref"] not in self.hinted:
+                    self.hinted.add(h["ref"])
+                    self.placed.add(h["ref"])
+                    self.trying = h["ref"]
+                    return "place_near", {"ref": h["ref"], "pad": h["near"], **({"side": h["side"]} if h.get("side") else {})}
             for ref, pad in places(obs["parts"]):
                 if ref not in self.placed:
                     self.placed.add(ref)

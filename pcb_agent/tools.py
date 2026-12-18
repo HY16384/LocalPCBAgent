@@ -16,7 +16,7 @@ from .board import Board, Copper, changed_nets, inside, key as _key, moved, over
 from .evaluate import drc, errors
 from .krt import krt, pattern
 from .project import board_file, copy_project
-from .spec import Classes, Spec
+from .spec import APART_FREE, Classes, Spec
 
 
 class Rejected(Exception):
@@ -288,6 +288,8 @@ class Tools:
         self._routable(nets)
         nets = list(dict.fromkeys(m for n in nets for m in (n, self._partner(n)) if m))
         self._routable(nets)
+        first = {n: i for i, n in enumerate(self.spec.route_first)}
+        nets.sort(key=lambda n: first.get(n, len(first)))   # the spec's route_first wins over the order asked for
         if zone := sorted(set(nets) & self.board.zone_nets):
             raise Rejected(f"zone nets are never ripped up: {zone}")
         options = self._costs(via_cost, layer_costs, avoid_layer)
@@ -710,6 +712,8 @@ class Tools:
     def _route(self, s, nets, *options, again=False):
         if not again:
             self._last_incomplete = set()
+        first = {n: i for i, n in enumerate(self.spec.route_first)}
+        nets = sorted(nets, key=lambda n: first.get(n, len(first)))   # the spec's route_first ahead of the rest, the rest in the order given
         pairs = [n for n in nets if self._partner(n) in nets]
         rest = [n for n in nets if n not in pairs]
         is_rail = lambda n: len(self.board.pads[n]) > RAIL_PADS
@@ -719,14 +723,15 @@ class Tools:
         jobs = [("py_router/route_diff.py", [n, p], self._width(n), False) for n in pairs if n < (p := self._partner(n))]
         width = self._width
         for (w, _), group in sorted(_grouped(rest, lambda n: (width(n), self._neck(n))).items(),
-                                    key=lambda kv: (all(map(is_rail, kv[1])), -(kv[0][0] or 0))):
+                                    key=lambda kv: (min(first.get(n, len(first)) for n in kv[1]), all(map(is_rail, kv[1])), -(kv[0][0] or 0))):
             if RAILS_LAST:
                 non_rails = [n for n in group if not is_rail(n)]
                 rails = [n for n in group if is_rail(n)]
-                ordered = non_rails + rails
+                ordered = sorted(non_rails + rails, key=lambda n: first.get(n, len(first)))   # route_first beats rails-last
                 mixed = bool(non_rails and rails)
             else:
                 ordered, mixed = group, False
+            mixed |= bool(set(group) & first.keys())
             jobs.append(("py_router/route.py", ordered, w, mixed))
         incomplete = False
         for script, group, w, mixed in jobs:
@@ -735,6 +740,9 @@ class Tools:
                 report.unlink(missing_ok=True)
                 rule, paired = self.spec.pair(group[0]), script.endswith("route_diff.py")
                 extra = ("--ordering", "original") if mixed and "--ordering" not in options else ()
+                if away := [r for r in self.spec.apart if set(r.nets) & set(group)]:   # KRT holds both sides apart while either routes
+                    ka = lambda n: re.sub(r"[:,;\s]", "?", pattern(n))   # characters its rule syntax reserves
+                    extra += ("--keep-away", *(f"{ka(r.a)}:{ka(r.b)}:{r.mm}" for r in away), "--keep-away-free", APART_FREE)
                 with _min_width(s.pcb, self._neck(group[0])):
                     self._run(s, script, "--nets", *map(pattern, group), *options, *extra, *(["--track-width", w] if w else []),
                               *(["--diff-pair-gap", rule.gap_mm, "--diff-pair-intra-match", "--length-match-tolerance", rule.max_skew_mm] if rule else []),
@@ -831,9 +839,15 @@ class Tools:
         lost = {k[0] for k in lost} & a.zone_nets
         if lost:
             raise Rejected(f"the router removed zone-net copper elsewhere on {sorted(lost)}")
+        for r in self.spec.apart:   # a hard rule: no edit may bring the two nets closer than they were below the limit
+            if set(r.nets) & changed_nets(a, b):
+                old, now = r.violations(a), r.violations(b)
+                if (len(now), round(sum(v[0] for v in now), 2)) > (len(old), round(sum(v[0] for v in old), 2)):
+                    raise Rejected(now[0][1])
         for n in sorted(changed_nets(a, b)):
             if self.spec.rule(n) or self.spec.pair(n):
-                old, now = self.spec.violations(a, n), self.spec.violations(b, n)
+                own = lambda board: [v for r in (self.spec.rule(n), self.spec.pair(n)) if r for v in r.violations(board, n)]   # apart was checked above
+                old, now = own(a), own(b)
                 if (len(now), round(sum(v[0] for v in now), 2)) > (len(old), round(sum(v[0] for v in old), 2)):
                     raise Rejected("; ".join(v[1] for v in now[:3]))
             elif n in a.zone_nets or n in self.spec.no_width_rule:   # the Manager said its width doesn't matter, so KiCad's minimum is enough

@@ -71,7 +71,7 @@ class Harness:
                     focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
                     problems=problems(self.tools.known, self.start_drc), constraint_violations=self.broken(), suspects=suspects[:10],
                     crossings=self.tools.crossings(), parts=self.tools.describe_parts(), nets=sorted(nets),
-                    movable=sorted(r for r in b.poses if scope.can_move(r)),
+                    movable=sorted(r for r in b.poses if scope.can_move(r)), hints=self.tools.spec.macro_hints,
                     edits_left=self.limits.max_edits - self.edits, results=self.results)
 
     def restore(self, snap):

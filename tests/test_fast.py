@@ -13,7 +13,7 @@ from pcb_agent import evaluate, loop, model, policies, view
 from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
-from pcb_agent.spec import Classes, DiffPair, NetWidth, Scope, Spec
+from pcb_agent.spec import Apart, Classes, DiffPair, NetWidth, Scope, Spec
 from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, _open_pad, _radial_map, _spot_turn, too_narrow
 
 
@@ -45,6 +45,82 @@ class Fast(unittest.TestCase):
             first, then = evaluate.score(None, start, start=start), evaluate.score(None, worse, start=start)
         self.assertEqual((first[:3], then[:3]), ((0, 6, 1), (6, 3, 7)))
         self.assertLess(first, then)
+
+    def test_apart_rule(self):
+        """Edge-to-edge distance between two nets' tracks; checked by the spec, the score and every edit."""
+        two = "(kicad_pcb (layers (0 \"F.Cu\" signal)) " + track("FB", 0, 0, 10, 0) + track("SW", 5, 1, 15, 1) + ")"
+        (self.src / "b.kicad_pcb").write_text(two)
+        b = Board(self.src / "b.kicad_pcb")
+        self.assertAlmostEqual(Apart("FB", "SW", 1).gap(b)[0], .8)
+        self.assertEqual(Apart("FB", "SW", .8).violations(b), [])
+        self.assertEqual([round(v[0], 2) for v in Spec(apart=[Apart("FB", "SW", 1)]).violations(b, "SW")], [.2])
+        crossing = two.replace(track("SW", 5, 1, 15, 1), track("SW", 5, 1, 5, -1))
+        (self.src / "b.kicad_pcb").write_text(crossing)
+        self.assertLess(Apart("FB", "SW", 1).gap(Board(self.src / "b.kicad_pcb"))[0], 0)
+        b0 = Board(self.src / "b.kicad_pcb")
+        classes = Classes(self.src / "b.kicad_pcb")
+        for bad in (Apart("FB", "FB", 1), Apart("FB", "NOPE", 1), Apart("FB", "SW", 0)):
+            self.assertRaises(ValueError, Spec(apart=[bad]).check, b0, classes)
+        (self.src / "b.kicad_pcb").write_text(BOARD)
+        t = Tools(self.src, Spec(apart=[Apart("SIG", "X(1)", 50)]))   # X(1) has no copper: nothing to hold apart yet
+        self.assertTrue(t.call("rip_up_nets", {"nets": ["SIG"]})["changed"])
+
+    def test_apart_is_sent_to_krt_and_enforced(self):
+        """KRT gets the rule as --keep-away; an edit that still lays SIG too close to X(1) is refused."""
+        (self.src / "b.kicad_pcb").write_text(BOARD[:-1] + track("X(1)", 31, 0, 31, 5) + ")")
+        seen = []
+
+        def fake_run(self_, s, script, *args):
+            seen.append(args)
+            s.write(s.board.text[:-1] + track("SIG", 30.5, 3, 30.5, 4) + ")")
+        t = Tools(self.src, Spec(apart=[Apart("SIG", "X(1)", 1)]))
+        with mock.patch.object(Tools, "_run", fake_run):
+            self.assertRaisesRegex(Rejected, "apart: SIG and X[(]1[)]", t.call, "reroute_net", {"net": "SIG"})
+        args = list(seen[0])
+        self.assertEqual(args[args.index("--keep-away") + 1:args.index("--keep-away") + 4], ["SIG:X(1):1", "--keep-away-free", 1.5])
+
+    def test_spec_file_with_milestone3_fields(self):
+        d = dict(version=1, route_first=["X(1)"], macro_hints=[dict(ref="C1", near="C2.1", side="W")],
+                 hard_constraints=dict(apart=[dict(a="SIG", b="X(1)", mm=1.0)]))
+        (self.dir / "spec.json").write_text(json.dumps(d))
+        s = Spec.load(self.dir / "spec.json")
+        self.assertEqual((s.apart, s.route_first, s.macro_hints), ([Apart("SIG", "X(1)", 1.0)], ["X(1)"], d["macro_hints"]))
+        t = Tools(self.src, s)
+        for bad in ({"ref": "C1", "near": "C1.2"}, {"ref": "R999", "near": "C2.1"}):
+            self.assertRaises(ValueError, Spec(macro_hints=[bad]).check, t.board, t.classes)
+
+    def test_mover_places_a_part_whose_hint_failed(self):
+        p = policies.Mover()
+        part = dict(ref="C1", connects=[dict(mm=9.0, pins=2, nearest="J1.1")])
+        obs = dict(results=[], parts=[part], hints=[dict(ref="C1", near="C2.1", side="W")], history=[])
+        self.assertEqual(p.act(obs)[1].get("side"), "W")
+        failed = dict(edits=[dict(tool="place_near", args={}, ok=False)], verdict="no_change", score=None)
+        self.assertEqual(p.act({**obs, "history": [failed]}), ("place_near", {"ref": "C1", "pad": "J1.1"}))
+
+    def test_route_first_and_macro_hints(self):
+        """route_first goes to the router ahead of the order asked for; macro_hints are Mover's first moves, with their side."""
+        seen = []
+        t = Tools(self.src, Spec(route_first=["X(1)"]))
+        with mock.patch.object(Tools, "_run", lambda self_, s, script, *args: seen.append(args[args.index("--nets") + 1:])):
+            try:
+                t.call("reroute_nets", {"nets": ["SIG", "X(1)"]})
+            except Rejected:
+                pass   # the fake router lays nothing
+        order = [n for a in seen for n in a if n in ("SIG", "X(1)")]
+        self.assertEqual(order[:2], ["X(1)", "SIG"])
+        seen.clear()   # one call with nets of different widths: route_first still beats the wider-first rule
+        with mock.patch.object(Tools, "_run", lambda self_, s, script, *args: seen.append(args[args.index("--nets") + 1:])), t._scratch() as s:
+            self.assertNotEqual(t._width("SIG"), t._width("X(1)"))
+            t._route(s, ["SIG", "X(1)"])
+        self.assertEqual([a[0] for a in seen], ["X(1)", "SIG"])
+        self.assertRaises(ValueError, Spec(route_first=["NOPE"]).check, t.board, t.classes)
+        self.assertRaises(ValueError, Spec(macro_hints=[{"ref": "C1", "near": "NOPE.1"}]).check, t.board, t.classes)
+        self.assertRaises(ValueError, Spec(macro_hints=[{"ref": "C1", "near": "C2.1", "side": "NE"}]).check, t.board, t.classes)
+        Spec(macro_hints=[{"ref": "C1", "near": "C2.1", "side": "W"}]).check(t.board, t.classes)
+        far = dict(ref="R1", connects=[dict(mm=9.0, pins=2, nearest="J1.1")])
+        p = policies.Mover()
+        obs = dict(results=[], parts=[far], hints=[dict(ref="C1", near="C2.1", side="W")])
+        self.assertEqual([p.act(obs), p.act(obs)], [("place_near", {"ref": "C1", "pad": "C2.1", "side": "W"}), ("place_near", {"ref": "R1", "pad": "J1.1"})])
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
