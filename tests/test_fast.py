@@ -111,6 +111,26 @@ class Fast(unittest.TestCase):
         obs = dict(parts=[dict(ref="R1", connects=c("R2.1")), dict(ref="R2", connects=c("R1.1")), dict(ref="R3", connects=c("U1.1"))], movable=["R1", "R2", "R3"])
         self.assertTrue(all(policies.RandomEscape(seed).propose(obs) for seed in range(30)))
 
+    def test_manager_fast_pass_ignores_refusals(self):
+        """rp2350-clock-near: refused edits leave the board as it was, so they neither drift it back to the best board
+        nor, when the same refusal comes again, use up the polish; the escape source then sees how often each refusal came."""
+        row = lambda n: dict(net=n, open=False, vias=0, pads=2, ideal_mm=5.0, length_mm=9.0, excess_mm=4.0, blocking_nets=["B"])
+        best, worse = (0, 2, 2, 0, 100.), (0, 2, 2, 0, 100.1)
+        seen = []
+        m = policies.Manager(escape=mock.Mock(name="x", propose=lambda o: seen.append(o["refusals"]) or None), escapes=1)
+        obs = lambda score, verdict, ok=True, why="": dict(results=[], parts=[], movable=[], suspects=[row(n) for n in "PQRS"], score=score, best=best,
+                                                         history=[dict(edits=[dict(ok=ok, reason=why)], verdict=verdict, score=None)])
+        pair = "could not route ['/USB_D+', '/USB_D-'] as a coupled pair"
+        acts = [m.act(obs(worse, "kept")), m.act(obs(worse, "no_change", False, pair)), m.act(obs(worse, "no_change", False, pair)),
+                m.act(obs(worse, "no_change", False, pair)), m.act(obs(worse, "kept"))]
+        self.assertNotIn("revert", [a[0] for a in acts])   # 2 kept boards, 3 refusals: no drift back yet
+        self.assertEqual(m.act(obs(worse, "kept"))[0], "revert")   # the third kept board without a gain
+        self.assertEqual(m.phase, "fast")   # counted so far: 3 kept + the first refusal; the 2 repeats are free
+        for _ in range(6):
+            if m.act(obs(best, "kept"))[0] == "escalate":
+                break
+        self.assertEqual(seen, [{pair: 3}])
+
     def test_manager_reverts_new_errors_in_the_fast_pass(self):
         """hat-charger-far: Mover's first move added 6 errors; later moves must not build on that board."""
         parts = [dict(ref=r, connects=[dict(net="N", pins=2, nearest="U1.1", mm=9.0)]) for r in ("R1", "R2")]
@@ -836,6 +856,7 @@ class Fast(unittest.TestCase):
         crowd = [{"ref": r, "pad": "U1.3"} for r in ("R1", "C1", "R2")]
         self.assertIn("same pad", g._check({"moves": crowd}, {**obs, "movable": ["R1", "C1", "R2"]}))
         self.assertNotIn("Edits left", text)
+        self.assertIn("Router refusals so far (times):\n- 3x could not route", model.escape_state({**obs, "refusals": {"could not route the pair": 3}}))
         self.assertIn("already tried", seen[3]["messages"][-1]["content"])   # the repeat is refused before it costs an escape
         self.assertEqual([t["function"]["name"] for t in seen[2]["tools"]], ["escape", "escalate"])
         m = policies.Manager(escape=mock.Mock(name="x", propose=lambda o: {"escalate": "USB pair cannot couple"}))

@@ -1,4 +1,5 @@
 """Policies without a model. act(observation) returns (tool name, arguments)."""
+import collections
 import random
 
 
@@ -176,6 +177,7 @@ class Manager:
         self.escape, self.escapes, self.polish = escape or RandomEscape(seed), escapes, polish
         self.name = f"manager-{self.escape.name}"
         self.fast, self.phase, self.streak, self.drift, self.mark, self.window = Mover(seed), "fast", 0, 0, None, None
+        self.refusals = collections.Counter()   # why edits were refused, over the whole run: an escape source sees it
         if hasattr(self.escape, "stats"):   # a model's tokens and replies go into the loop's log
             self.stats = self.escape.stats
 
@@ -198,6 +200,11 @@ class Manager:
         if obs["results"]:
             return "submit", {}   # one edit per transaction, as Scripted and Mover
         last = (obs.get("history") or [None])[-1]
+        new_refusal = False
+        for e in (last or {}).get("edits", []):
+            if not e.get("ok") and (why := e.get("reason", "")) and not why.startswith("already tried"):
+                new_refusal |= not self.refusals[why[:160]]
+                self.refusals[why[:160]] += 1
         if self.phase == "fast":
             if self.mark is None:
                 self.mark = obs["best"]
@@ -211,8 +218,9 @@ class Manager:
                 else:
                     self.streak += 1
             elif last["verdict"] != "reverted_to_best":
-                self.streak += 1
-                self.drift += 1
+                # a refusal seen before (an unroutable pair tried again) says nothing new, so it doesn't use up the polish
+                self.streak += not (last["verdict"] == "no_change" and not new_refusal and any(not e.get("ok") for e in last["edits"]))
+                self.drift += last["verdict"] == "kept"   # only a kept board drifts; a refused edit leaves the board as it was
             if obs["score"] != obs["best"] and (obs["score"][0] > obs["best"][0] or self.drift >= self.DRIFT):
                 self.drift = 0   # never build on a board with new DRC errors: it can't beat the best, so every later move would be lost
                 return "revert", {"reason": "the last edit added DRC errors" if obs["score"][0] > obs["best"][0] else f"{self.DRIFT} transactions without a better board"}
@@ -238,7 +246,7 @@ class Manager:
             return "escalate", {"reason": "done: no errors added, nothing open, no rule broken, and routes near their ideal length"}
         if self.escapes <= 0:
             return "escalate", {"reason": "escapes used up"}
-        if not (plan := self.escape.propose(obs)):
+        if not (plan := self.escape.propose({**obs, "refusals": dict(self.refusals)})):
             return "escalate", {"reason": f"the {self.escape.name} escape source has nothing to propose"}
         if "escalate" in plan:   # the packet for the engineer: the source's diagnosis; the log has the score and the board
             return "escalate", {"reason": f"the {self.escape.name} escape source escalates: {plan['escalate']}"}

@@ -278,7 +278,9 @@ optionally on a side (N, S, E or W of that pad). All of them are lifted at once,
 then a router reroutes their nets and polishes. Good escapes untangle crossing connections, clear parts out of a blocked net's way,
 or turn a group so its pins face their targets. Do not repeat an escape that was already tried.
 
-If no placement change can help (for example a net that cannot be routed whatever the parts do), call escalate with a short diagnosis for the engineer."""
+If no placement change can help (for example a net that cannot be routed whatever the parts do), call escalate with a short diagnosis for the engineer.
+The router's refusals so far are listed with how often they happened. If the same refusal has come back after two different placements,
+stop trying sides and call escalate."""
 ESCAPE_TOOLS = [
     _tool("escape", "Move 2-6 parts together as one structural change.", {"type": "object", "required": ["why", "moves"], "properties": {
         "why": {"type": "string", "description": "One sentence: what is stuck and how this frees it."},
@@ -304,6 +306,8 @@ def escape_state(obs):
             for r in obs["suspects"][1:6] if r["open"] or r["excess_mm"] > 1]
     for f in obs["focus"][:1]:
         lines += [f"Movable parts near {f['net']}: " + (", ".join(f"{r} ({x:.1f},{y:.1f})" for r, (x, y) in f["movable_parts_nearby"].items()) or "none") + "."]
+    if obs.get("refusals"):
+        lines += ["Router refusals so far (times):", *(f"- {n}x {why}" for why, n in sorted(obs["refusals"].items(), key=lambda kv: -kv[1]))]
     if obs.get("crossings"):
         lines += ["Crossing connections (swap these parts): " + "; ".join(f"{c['a']} ({c['net_a']}) x {c['b']} ({c['net_b']})" for c in obs["crossings"])]
     def pin(c, signal):   # a rail pin names a pad only on parts that have nothing else, such as decoupling caps: a pull-up belongs at its signal pin
