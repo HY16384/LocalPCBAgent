@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 SHAPES = ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc", "fp_curve")   # not fp_text, which also sits on the Fab layer
+RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()]+')
 
 
@@ -290,3 +291,25 @@ def ideal_length(pads):
         for q in todo:
             best[id(q)] = min(best[id(q)], dist(p, q))
     return total
+
+
+def spanning(pads):
+    """Pad pairs of the shortest tree that joins them all."""
+    joined, todo, out = pads[:1], list(pads[1:]), []
+    while todo:
+        p, q = min(((p, q) for p in joined for q in todo), key=lambda pq: math.dist(pq[0][3:5], pq[1][3:5]))
+        out.append((p, q))
+        joined.append(q)
+        todo.remove(q)
+    return out
+
+
+def flylines(b, parts):
+    """(net, pad, pad, whether a movable part is at either end) for every signal connection. Pours and shared rails have none: they would hide the rest."""
+    return [(n, p, q, p.ref in parts or q.ref in parts) for n, ps in b.pads.items() if n not in b.zone_nets and 2 <= len(ps) <= RAIL_PADS for p, q in spanning(ps)]
+
+
+def segments_cross(a, b, c, d):
+    ccw = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    o1, o2, o3, o4 = ccw(a, b, c), ccw(a, b, d), ccw(c, d, a), ccw(c, d, b)
+    return o1 * o2 < 0 and o3 * o4 < 0

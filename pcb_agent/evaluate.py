@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import clean
 from .board import Board, ideal_length, kids, sexpr, top_blocks, val
 from .project import copy_project
 
@@ -129,9 +130,11 @@ def routing_cost(b):
 
 def score(b, d, spec=None, start=None):
     """Compared as a tuple; lower is better: (DRC errors added since `start`, open connections, DRC errors, hard-constraint violations, routing cost).
+    With `cleanliness` in the spec, the last one also counts crossings, parts out of line and stray capacitors, in mm.
     Errors added come first, counted per type, so a board that trades open connections for new errors never wins."""
     added = sum((errors(d) - errors(start)).values()) if start else 0
-    return added, len(d["unconnected_items"]), sum(errors(d).values()), len(spec.violations(b)) if spec else 0, routing_cost(b)
+    tidy = clean.penalty(b, [r for r in b.poses if spec.scope.can_move(r)]) if spec and spec.cleanliness else 0
+    return added, len(d["unconnected_items"]), sum(errors(d).values()), len(spec.violations(b)) if spec else 0, round(routing_cost(b) + tidy, 1)
 
 
 def triage(b, nets=None):

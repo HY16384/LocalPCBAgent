@@ -12,7 +12,7 @@ import time
 import uuid
 from pathlib import Path
 
-from .board import Board, Copper, changed_nets, inside, key as _key, moved, overlap, pad_to_track, point_to_track, top_blocks, track_length
+from .board import RAIL_PADS, Board, Copper, changed_nets, inside, key as _key, moved, overlap, pad_to_track, point_to_track, segments_cross as _segments_cross, top_blocks, track_length
 from .evaluate import drc, errors
 from .krt import krt, pattern
 from .project import board_file, copy_project
@@ -29,7 +29,6 @@ def _schema(description, required, **properties):
 
 SNAP_MM, NEAR_MM = 3, 7   # how far from the requested spot a part may end up: a plain move, and place_near
 TRIES = 3   # free-looking spots to try before giving up
-RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
 TAP_MM = 3   # how far a zone pad's own track may reach for copper of its net
@@ -919,12 +918,6 @@ def _shared_cu(l1, l2):
     if "*.Cu" in c2:
         return c1
     return c1 & c2
-
-
-def _segments_cross(a, b, c, d):
-    ccw = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
-    o1, o2, o3, o4 = ccw(a, b, c), ccw(a, b, d), ccw(c, d, a), ccw(c, d, b)
-    return o1 * o2 < 0 and o3 * o4 < 0
 
 
 def _radial_map(b, ref, there, own, signal, out_pads):

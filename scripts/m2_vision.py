@@ -8,10 +8,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-from pcb_agent.board import Board, Pad, overlap, pad_to_track, point_to_track
+from pcb_agent.board import Board, Pad, flylines, overlap, pad_to_track, point_to_track, segments_cross as _segments_cross, spanning
 from pcb_agent.project import board_file
-from pcb_agent.render import around, both, corners, flylines, is_hole, part_shapes, render_to_png, spanning
-from pcb_agent.tools import _segments_cross
+from pcb_agent.render import around, both, corners, is_hole, part_shapes, render_to_png
 BOARDS = ["tof", "battery-charger", "interface", "vl53l9cx", "fpga"]   # development boards only
 OLD, LIMIT_S, GAP = "181d105", 600, 1.5   # the commit with the old renderer; the longest run without asking; mm beside a part that must be free
 BAR = {"spot": 14, "free side": 11, "crossing": 11, "row": 9, "crowded": 10, "cleaner": 8, "copper": 8}   # set before the first run

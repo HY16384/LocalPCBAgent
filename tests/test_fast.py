@@ -643,6 +643,32 @@ class Fast(unittest.TestCase):
             self.assertIn(text, whole)
         self.assertIn("An empty yellow outline", legend(-10, -10, 30, 10, parts=["R1", "U2"]))
 
+    def test_cleanliness(self):
+        """A straight row costs nothing; an offset part, a crossing and a far capacitor do. The spec switches it on in the score."""
+        from pcb_agent import clean
+
+        def two(ref, x, y, a, z, turn=0):
+            pads = "".join(f'(pad "{i}" smd rect (at {dx} 0 {turn}) (size 0.5 0.5) (layers "F.Cu") (net "{n}"))' for i, dx, n in ((1, -.5, a), (2, .5, z)))
+            return f'(footprint "r" (layer "F.Cu") (at {x} {y} {turn}) (property "Reference" "{ref}") (fp_rect (start -0.9 -0.5) (end 0.9 0.5) (layer "F.CrtYd")) {pads})'
+        chip = '(footprint "u" (layer "F.Cu") (at 0 0) (property "Reference" "U1") ' + "".join(
+            f'(pad "{i}" smd rect (at {x} {y}) (size 0.3 0.3) (layers "F.Cu") (net "{n}"))' for i, (n, x, y) in enumerate((("A", -1, 0), ("B", -1, 1.2), ("VCC", 1, 0), ("GND", 1, 1)), 1)) + ")"
+
+        def board(*parts):
+            (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join(['(layers (0 "F.Cu" signal))', chip, *parts, '(zone (net "GND") (layer "F.Cu"))', '(zone (net "VCC") (layer "F.Cu"))']) + ")")
+            return Board(self.src / "b.kicad_pcb")
+        row = [two("R1", -4, 0, "GND", "A"), two("R2", -4, 1.2, "GND", "B"), two("C1", 3, 0, "VCC", "GND")]
+        tidy, refs = board(*row), ["R1", "R2", "C1"]
+        self.assertEqual(clean.terms(tidy, refs), {"crossings": 0, "out_of_line": 0, "stray_mm": 1.5})
+        self.assertEqual(clean.terms(board(two("R1", -4.4, 0, "GND", "A"), *row[1:]), refs)["out_of_line"], 2)     # both of them, seen from each other
+        self.assertEqual(clean.terms(board(two("R1", -4.04, 0, "GND", "A"), *row[1:]), refs)["out_of_line"], 0)    # within the slack
+        self.assertEqual(clean.terms(board(two("R1", -4, 1.2, "GND", "A"), two("R2", -4, 0, "GND", "B"), row[2]), refs)["crossings"], 1)
+        self.assertEqual(clean.terms(board(*row[:2], two("C1", 8, 0, "VCC", "GND")), refs)["stray_mm"], 6.5)
+        empty = dict(unconnected_items=[], violations=[])
+        spec = Spec(scope=Scope(allowed_refs=refs))
+        self.assertEqual(evaluate.score(tidy, empty, spec)[-1], 0)
+        spec.cleanliness = True
+        self.assertEqual(evaluate.score(tidy, empty, spec)[-1], round(clean.penalty(tidy, refs), 1))
+
     def test_blockers(self):
         t = Tools(self.src)
         self.assertEqual(t.blockers("SIG"), ["pad C1.2", "track of GND", "via of GND"][:2])   # SIG runs along y = 0 past C1.2; the via is 2 mm away

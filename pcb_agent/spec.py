@@ -251,6 +251,7 @@ class Spec:
     apart: list = dataclasses.field(default_factory=list)
     route_first: list = dataclasses.field(default_factory=list)     # nets the router takes before all others, in this order
     macro_hints: list = dataclasses.field(default_factory=list)     # [{"ref", "near": pad, "side"}]: where Mover puts a part first; soft
+    cleanliness: bool = False                                       # add the penalty in clean.py to the routing cost. Off for older tasks, so their scores stay comparable
     goal: str = ""                                                  # shown to the model, never scored
     declared: bool = False                                          # False when the run has no spec file
 
@@ -262,7 +263,7 @@ class Spec:
         hard = d.pop("hard_constraints", {})
         spec = cls(Scope(**d.pop("scope", {})), [NetWidth(**r) for r in hard.pop("net_width", [])], hard.pop("no_width_rule", []),
                    [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), [Apart(**r) for r in hard.pop("apart", [])],
-                   d.pop("route_first", []), d.pop("macro_hints", []), d.pop("goal", ""), True)
+                   d.pop("route_first", []), d.pop("macro_hints", []), d.pop("cleanliness", False), d.pop("goal", ""), True)
         for k in ("design_intent", "macro_floorplan"):   # not used yet
             d.pop(k, None)
         if d or hard:

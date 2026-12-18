@@ -16,8 +16,7 @@ import sys
 
 from PIL import Image, ImageDraw, ImageFont
 
-from .board import Board, Copper, Pad, outline, pad_to_track, sexpr, top_blocks
-from .tools import RAIL_PADS
+from .board import RAIL_PADS, Board, Copper, Pad, flylines, outline, pad_to_track, sexpr, spanning, top_blocks
 
 SIZE, MARGIN_MM = {"placement": 896, "copper": 640}, {"placement": 1.0, "copper": 2.5}
 FREE, GRID, OUTSIDE, WHITE, MOVE = (16, 18, 24), (38, 42, 52), (84, 84, 88), (255, 255, 255), (255, 230, 0)
@@ -33,17 +32,6 @@ def mix(rgb, share, base=FREE):
     return tuple(round(c * share + b * (1 - share)) for c, b in zip(rgb, base))
 
 
-def spanning(pads):
-    """Pad pairs of the shortest tree that joins them all."""
-    joined, todo, out = pads[:1], list(pads[1:]), []
-    while todo:
-        p, q = min(((p, q) for p in joined for q in todo), key=lambda pq: math.dist(pq[0][3:5], pq[1][3:5]))
-        out.append((p, q))
-        joined.append(q)
-        todo.remove(q)
-    return out
-
-
 def corners(p, grow=0):
     c, s = math.cos(math.radians(p.angle)), math.sin(math.radians(p.angle))
     return [(p.x + x * c + y * s, p.y - x * s + y * c) for x, y in
@@ -53,11 +41,6 @@ def corners(p, grow=0):
 def around(points):
     xs, ys = zip(*points)
     return min(xs), min(ys), max(xs), max(ys)
-
-
-def flylines(b, parts):
-    """(net, pad, pad, whether a movable part is at either end) for every signal connection. Pours and shared rails have none: they would hide the rest."""
-    return [(n, p, q, p.ref in parts or q.ref in parts) for n, ps in b.pads.items() if n not in b.zone_nets and 2 <= len(ps) <= RAIL_PADS for p, q in spanning(ps)]
 
 
 def part_shapes(b):
