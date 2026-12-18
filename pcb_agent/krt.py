@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 
 KRT = Path(__file__).resolve().parent.parent / "third_party/KiCadRoutingTools"
-SAFE_ARGS = ["--no-fix-drc-settings", "--escalation", "board", "--keep-input-copper"]
+SAFE_ARGS = ["--no-fix-drc-settings", "--escalation", "off", "--keep-input-copper"]   # "off": same boards as "board" on power, hat and interface, 0-26% faster
 # The pour guard is off because it treats every existing pour as an obstacle: short connections then fail and calls take several
 # times longer. KiCad refills pours around new tracks, and the DRC at the end of a transaction catches a pour that was cut apart.
 # KRT's retry of a failed net gives itself the right to rip up the nets in its way, whatever KICAD_RIP_PREEXISTING says, so it has its own switch.
