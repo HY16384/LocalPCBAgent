@@ -671,9 +671,10 @@ class Fast(unittest.TestCase):
         """Each step points at its own board, also when it was undone, and the next one starts from the board the loop went back to."""
         edit = dict(type="edit", tool="place_near", args={"ref": "R1", "pad": "U1.2", "route": False}, result={"ok": True, "changed": True, "nets": {"A{slash}B": {"length_mm": [3, 0], "vias": [1, 0]}}})
         tx = lambda n, verdict, snap: dict(type="transaction", n=n, verdict=verdict, score=(0, 0, 0, 9), best=(0, 0, 0, 8), snapshot=snap)
-        log = [dict(type="start", score=(0, 0, 0, 10)), edit, tx(1, "best", "0002"), tx(2, "kept", "0003"), tx(3, "no_change", "0003"), tx(4, "reverted_to_best", "0002"), tx(5, "kept", "0005"), edit]
+        log = [dict(type="start", score=(0, 0, 0, 10)), edit, tx(1, "best", "0002"), tx(2, "kept", "0003"), tx(3, "no_change", "0003"), tx(4, "reverted_to_best", "0002"), tx(5, "kept", "0005"), dict(tx(6, "reverted_to_best", "0002"), score=None), tx(7, "kept", "0006"), edit]
         self.assertEqual([(s["verdict"], s["before"], s["after"]) for s in view.steps(log)],
-                         [("best", "0001", "0002"), ("kept", "0002", "0003"), ("no_change", "0003", "0003"), ("reverted_to_best", "0003", "0004"), ("kept", "0002", "0005"), ("working", "0005", "work")])
+                         [("best", "0001", "0002"), ("kept", "0002", "0003"), ("no_change", "0003", "0003"), ("reverted_to_best", "0003", "0004"), ("kept", "0002", "0005"),
+                          ("reverted_to_best", "0005", "0002"), ("kept", "0002", "0006"), ("working", "0006", "work")])
         self.assertEqual(view.say(edit)["title"], "Move R1 next to U1.2, routing later")
         self.assertEqual(view.say({**edit, "result": {"ok": False, "reason": "no room"}})["state"], "refused")
         for run, snap in (("../..", "0001"), ("nope", "0001")):

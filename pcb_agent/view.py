@@ -18,7 +18,8 @@ from .project import board_file, copy_project
 from .render import corners
 
 ROOT = Path(__file__).resolve().parent.parent
-SAVED = ("best", "kept", "reverted_to_best")   # the loop saves a snapshot for these, in order, also when it then goes back
+SAVED = ("best", "kept", "reverted_to_best")   # the loop saves a snapshot for these, in order, also when it then goes back,
+# except a revert the policy asked for: that one has no score and saves nothing
 DRC_LOCK = threading.Lock()
 plain = lambda net: net.replace("{slash}", "/")
 
@@ -51,9 +52,10 @@ def steps(log):
         if r["type"] in ("edit", "finish_moves"):
             edits.append({**say(r), "note": r.get("note", "")})
         elif r["type"] == "transaction":
-            saved += r["verdict"] in SAVED
+            new = r["verdict"] in SAVED and r["score"] is not None
+            saved += new
             out.append(dict(n=r["n"], verdict=r["verdict"], score=r["score"], best=r["best"], at=r.get("elapsed_s"), problems=r.get("problems") or [],
-                            rules=r.get("constraint_violations") or [], before=now, after=f"{saved:04d}" if r["verdict"] in SAVED else now, edits=edits))
+                            rules=r.get("constraint_violations") or [], before=now, after=f"{saved:04d}" if new else r["snapshot"], edits=edits))
             edits, now = [], r["snapshot"]
     if log and log[-1]["type"] != "finish":   # the transaction in progress: its board is the work folder
         out.append(dict(n=len(out) + 1, verdict="working", score=None, best=out[-1]["best"] if out else log[0]["score"], at=None, problems=[], rules=[], before=now, after="work", edits=edits))
