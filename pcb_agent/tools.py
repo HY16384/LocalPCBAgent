@@ -696,7 +696,7 @@ class Tools:
                 best[:] = cost, done
             for (at, d), m in sorted(((spot(m, placed), m) for m in moves if m not in done), key=lambda k: k[0][1]):
                 radial = m[6] if len(m) > 6 else None
-                search(done + [m], placed + ((m[0], at, _spot_turn(at, m[3], radial)),) * bool(at), cost + d)
+                search(done + [m], placed + (((m[0], at, _spot_turn(at, m[3], radial)),) if at else ()), cost + d)   # no spot: nothing placed
         search([], (), 0)
         return best[1]
 

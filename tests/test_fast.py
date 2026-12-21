@@ -1410,6 +1410,12 @@ class Fast(unittest.TestCase):
         self.assertTrue(search.same(moves, s.moves(lay)) and not search.same(moves, s.moves({})))
         with mock.patch.object(Tools, "_poses", lambda _, plan, route, keep_all=True: (plan, keep_all)):   # a layout may leave a net open: the score judges it
             self.assertEqual(t.call("place_layout", {"moves": [*moves[:1], dict(moves[1], x=10, y=0, angle=0)]}), ([("C1", 10, 0, 0, 0)], False))
+    def test_order_survives_a_part_without_a_spot(self):
+        """B3 arm 1 crashed in _order: a part with no free spot and a radial turn table (place_near) asked _spot_turn about spot None."""
+        t = Tools(self.src)
+        radial = ((0, 0), {"N": 0, "S": 0, "E": 0, "W": 0})
+        with mock.patch.object(tools, "_free_spots", lambda *a, **k: []):
+            self.assertEqual(len(t._order(t.board, [("C1", 1, 0, 0, 1, None, radial), ("C2", 1, 0, 0, 1, None, radial)], set())), 2)
 
 if __name__ == "__main__":
     unittest.main()
