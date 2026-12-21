@@ -15,11 +15,17 @@ import time
 
 from . import clean
 from .policies import Scripted
-from .tools import _free_spots
+from .board import Copper, pad_to_track
+from .tools import _free_spots, _shape
 
 GRID, SETTLE_MM, INSET_MM = .25, (3, 8), 1   # a part is put on this grid; a kick that lands a part on another one moves it to the nearest free spot this close
 STEPS, T0, T1, KICK_T = 30000, 20, .2, .1   # anneal steps per round, start and end temperature (mm of cost), and the start temperature after a kick (times T0)
-ROUNDS = 4   # rounds after the first: a fresh restart (plain search), or a kick on the best routed layout and a cooler anneal
+POLISH_S = 210   # seconds kept at the end for Scripted to polish the best board; rounds run until then (B3's 4 fixed rounds left 48-75% to polish)
+FIX_OPEN, FIX_EDITS = (1, 4), 3   # a layout that adds no errors and leaves this many open gets at most FIX_EDITS reroutes of open signal nets first
+OPPOSITE_MM, OPPOSITE_COST = .8, 5   # mm of search cost for each pad within OPPOSITE_MM of a same-net pad on the other side, or a pour-net pad
+# overlapping one there: B3's tof U2 on top of J1 left J1.5 and U2.5 0.2 mm apart, open. A cost and not a ban: the designer's U2 sits on J1 too.
+SPOKES, SPOKE_COST, SPOKE_GAP, SPOKE_REACH = 3, 4, .2, .25   # a pour pad wants SPOKES of its four spoke ways free of other pads; each one short costs
+# SPOKE_COST mm. B3's camera: of GND pads with 2 ways free 42% ended starved_thermal after routing, with 3 12%, with 4 none. Tracks do the rest.
 CHANNEL_MM = .3   # room left between a part's pads and other copper beyond the full clearance, so the router can get out: check 1 refused 9 of 10 layouts without it
 snap = lambda v: round(v / GRID) * GRID
 
@@ -63,6 +69,19 @@ def moved(b, changes):
     return out
 
 
+def _side(p):
+    """F.Cu or B.Cu for a pad on one side only; None for a through-hole pad."""
+    cu = [l for l in p.layers if l.endswith(".Cu")]
+    return cu[0] if cu in (["F.Cu"], ["B.Cu"]) else None
+
+
+def _as_track(p):
+    """A pad as a thick track along its long side, the way the free-spot check sees it: (track, half its width)."""
+    a, half = math.radians(p.angle), min(p.w, p.h) / 2
+    (u, v), long = ((math.cos(a), -math.sin(a)) if p.w >= p.h else (math.sin(a), math.cos(a))), abs(p.w - p.h) / 2
+    return Copper(None, p.net, "pad", ((p.x - u * long, p.y - v * long), (p.x + u * long, p.y + v * long)), None, None, 0, False), half
+
+
 def _turn(u, v, turn):   # the way moved() turns a pad about its part
     c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
     return u * c + v * s, -u * s + v * c
@@ -87,6 +106,12 @@ class Search:
                 self.cluster[ic].append(r)
         self.scope = Inset(t.scope, b, self.refs)
         self.box = self.scope.box
+        self.under = {side: [(p, *_as_track(p)) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref not in self.refs and _side(p) not in (None, side)]
+                      for side in ("F.Cu", "B.Cu")}   # ponytail: block parts on opposite sides are not checked against each other; all start on one side
+        self.pour, self._below = b.zone_nets, {}
+        poured = {(n, l) for n, layers, _ in b.pours for l in layers}
+        self.fed = {r for ps in [*b.pads.values(), b.loose] for p in ps if p.ref in self.refs and (p.net, _side(p)) in poured for r in [p.ref]}
+        self.poured = poured
 
     def centre(self, lay, r):
         x, y = self.b.poses[r][:2]
@@ -100,16 +125,46 @@ class Search:
                 return False
         return True
 
+    def below(self, lay, r):
+        """Pads of r too near pads on the other side of the board (see OPPOSITE_MM), remembered per place."""
+        key = (r, lay.get(r))
+        if key not in self._below:
+            n = 0
+            for p in _shape(self.b, r, *self.centre(lay, r))[0]:
+                for q, c, half in self.under.get(_side(p), ()):
+                    if math.dist((p.x, p.y), (q.x, q.y)) < (math.hypot(p.w, p.h) + math.hypot(q.w, q.h)) / 2 + OPPOSITE_MM:
+                        gap = pad_to_track(p, c) - half
+                        n += p.net and p.net == q.net and gap < OPPOSITE_MM or (p.net in self.pour or q.net in self.pour) and gap <= 0
+            self._below[key] = n
+        return self._below[key]
+
     def _spot(self, lay, r, radius, roomy):
         want, turn = self.centre(lay, r)
         placed = tuple((o, *self.centre(lay, o)) for o in lay if o != r)
         return _free_spots(self.b, r, want, turn, radius, self.own, self.classes if roomy else self.t.classes, self.scope, placed=placed, tries=1)
 
     def cost(self, lay):
-        return clean.placement_cost(moved(self.b, lay), self.refs, self.w)
+        m = moved(self.b, lay)
+        return clean.placement_cost(m, self.refs, self.w) + OPPOSITE_COST * sum(self.below(lay, r) for r in self.refs) + SPOKE_COST * self.starved(m)
+
+    def starved(self, m):
+        """Spoke ways short of SPOKES, summed over the block's pads on their own net's pour (see SPOKES)."""
+        pads = [p for ps in [*m.pads.values(), m.loose] for p in ps if _side(p) or "*.Cu" in p.layers]
+        short = 0
+        for p in pads:
+            if p.ref not in self.fed or (p.net, _side(p)) not in self.poured:
+                continue
+            near = [(q, *_as_track(q)) for q in pads if q.net != p.net and abs(q.x - p.x) < 3 and abs(q.y - p.y) < 3 and (_side(q) in (None, _side(p)))]
+            a, free = math.radians(p.angle), 0
+            for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                ex = (p.w / 2 if u else p.h / 2) + SPOKE_REACH
+                tip = p._replace(x=p.x + (u * math.cos(a) + v * math.sin(a)) * ex, y=p.y + (-u * math.sin(a) + v * math.cos(a)) * ex, w=.3, h=.3, angle=0)
+                free += not any(pad_to_track(tip, c) - half < SPOKE_GAP for q, c, half in near)
+            short += max(0, SPOKES - free)
+        return short
 
     def terms(self, lay):
-        return clean.terms(moved(self.b, lay), self.refs)
+        return {**clean.terms(moved(self.b, lay), self.refs), "opposite": sum(self.below(lay, r) for r in self.refs), "spokes_short": self.starved(moved(self.b, lay))}
 
     def _set(self, lay, r, at, turn):
         x, y = self.b.poses[r][:2]
@@ -249,15 +304,17 @@ class RandomKick:
 
 
 class Layout:
-    """Arms 2-4. Round 0: anneal from the start and route the best layout. Then ROUNDS rounds, each routed if it is new:
+    """Arms 2-4. Round 0: anneal from the start and route the best layout. Then rounds until POLISH_S before the end, each routed if new:
     plain search anneals afresh from the start; with a kick source, the kick is applied to the best routed board and annealed cooler.
-    Every layout is one transaction, tried on the best board. Then Scripted polishes the best board until it runs out of ideas or time."""
+    Every layout is one transaction, tried on the best board. A layout that adds no errors and leaves 1-FIX_OPEN[1] open gets up to FIX_EDITS
+    reroutes of its open signal nets before it is judged. Then Scripted polishes the best board until it runs out of ideas or time."""
     limits = dict(max_non_improving=10 ** 6, stall_limit=10 ** 6, transactions=10 ** 6)   # this policy goes back to the best board itself
 
-    def __init__(self, seed=0, kick=None, seconds=900, rounds=ROUNDS, steps=STEPS):
-        self.seed, self.kick, self.seconds, self.rounds, self.steps = seed, kick, seconds, rounds, steps
+    def __init__(self, seed=0, kick=None, seconds=900, steps=STEPS):
+        self.seed, self.kick, self.seconds, self.steps = seed, kick, seconds, steps
         self.name = f"layout-{kick.name}" if kick else "layout-search"
-        self.tools, self.start, self.round, self.routed, self.polish, self.deadline = None, None, 0, [], None, None
+        self.tools, self.start, self.round, self.routed, self.polish, self.began = None, None, 0, [], None, None
+        self.judge, self.fixes, self.tried = False, 0, set()
         self.stats = getattr(kick, "stats", collections.Counter())
         self.trace = []   # per round: what was tried, the search's cost and terms, seconds spent; the run script logs it
 
@@ -266,11 +323,11 @@ class Layout:
         return getattr(getattr(self.kick, "m", None), "note", None)
 
     def describe(self):
-        return dict(kick=self.kick.name if self.kick else None, rounds=self.rounds, steps=self.steps, t0=T0, t1=T1, kick_t=KICK_T, weights=clean.WEIGHTS)
+        return dict(kick=self.kick.name if self.kick else None, polish_s=POLISH_S, fix=(FIX_OPEN, FIX_EDITS), steps=self.steps, t0=T0, t1=T1, kick_t=KICK_T, weights=clean.WEIGHTS)
 
     def _next(self, obs):
-        """The next new layout to route, or None when the rounds are used up."""
-        while self.round <= self.rounds:
+        """The next new layout to route, or None when it is time to polish."""
+        while time.monotonic() < self.began + self.seconds - POLISH_S:
             k, began, rng = self.round, time.monotonic(), random.Random(f"{self.seed} {self.round}")
             self.round += 1
             ops = []
@@ -279,7 +336,7 @@ class Layout:
             else:
                 s, t0 = Search(self.tools, self.start.refs, self.start.w), T0 * KICK_T   # the best board, as the harness has it now
                 ops, lay = self.kick.propose(s, obs, {})
-            lay, cost, steps = s.anneal(lay, rng, self.steps, t0, self.deadline)
+            lay, cost, steps = s.anneal(lay, rng, self.steps, t0, self.began + self.seconds - POLISH_S)
             moves = s.moves(lay)
             new = not any(same(moves, m) for m in self.routed)
             self.trace.append(dict(round=k, kick=ops, cost=round(cost, 2), terms=s.terms(lay), steps=steps, new=new, s=round(time.monotonic() - began, 1)))
@@ -288,16 +345,39 @@ class Layout:
                 return moves
         return None
 
+    def _fix(self, obs):
+        """The next reroute of an open signal net of the block, or None."""
+        own = set(self.tools.scope.allowed_nets) - self.start.pour
+        for how in ("plain", "with blockers"):
+            for r in obs["suspects"]:
+                if r["open"] and r["net"] in own and (r["net"], how) not in self.tried and (how == "plain" or r["blocking_nets"]):
+                    self.tried.add((r["net"], how))
+                    return ("reroute_net", {"net": r["net"]}) if how == "plain" else ("reroute_nets", {"nets": [r["net"], *r["blocking_nets"][:2]]})
+        return None
+
     def act(self, obs):
-        if self.deadline is None:
-            self.deadline = time.monotonic() + self.seconds - 60   # leave a minute to route the last layout
+        if self.began is None:
+            self.began = time.monotonic()
             self.start = Search(self.tools, self.tools.scope.allowed_refs)
         if obs["results"]:
+            self.judge = self.judge and all(r["ok"] for r in obs["results"])   # a refused layout left the best board as it was
             return "submit", {}
+        if self.judge:   # the layout just routed: worth a few quick reroutes?
+            sc, self.judge, self.tried = obs["score"], False, set()
+            self.fixes = FIX_EDITS if sc[0] == 0 and FIX_OPEN[0] <= sc[1] <= FIX_OPEN[1] else 0
+        if obs["score"][0] or not obs["score"][1]:
+            self.fixes = 0   # a fix broke DRC, or nothing is left open
+        while self.fixes > 0:
+            self.fixes -= 1
+            if call := self._fix(obs):
+                self.stats["fix"] += 1
+                return call
+            self.fixes = 0
         if obs["score"] != obs["best"]:
             return "revert", {"reason": "back to the best board"}
         if not self.polish:
             if moves := self._next(obs):
+                self.judge = True
                 return "place_layout", {"moves": moves}
             self.polish = Scripted()
         return self.polish.act(obs)

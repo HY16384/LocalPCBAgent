@@ -405,7 +405,8 @@ It is stuck in a local minimum. Propose 1-3 regroupings it cannot find by small 
   {"op": "swap", "ref": A, "other": B}                     two small parts trade places (e.g. an L/C chain the other way round)
   {"op": "turn", "ref": PART, "angle": 90|180|270}
 Afterwards the search settles the parts again and the block is routed. Aim at what the search cannot see: connections that stay open
-or need vias after routing, and crossings that only a larger change can undo."""
+or need vias after routing, and crossings that only a larger change can undo. Once the ICs face sensible ways, turning them again
+rarely helps: swap small parts, turn single parts, or combine 2-3 ops instead. Never repeat a kick already tried."""
 KICK_TOOLS = [_tool("regroup", "Propose 1-3 regroupings.", {"type": "object", "required": ["why", "ops"], "properties": {
     "why": {"type": "string", "description": "One sentence: what is stuck and how this frees it."},
     "ops": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object", "required": ["op", "ref"], "properties": {
@@ -431,13 +432,28 @@ class GemmaKick:
         lines += [f"{r} at {[round(v, 2) for v in s.b.poses[r][:2]]}, angle {s.b.poses[r][2]:g}" for r in s.small]
         lines += ["Crossing connections: " + ("; ".join(f"{c['a']} ({c['net_a']}) x {c['b']} ({c['net_b']})" for c in obs["crossings"]) or "none")]
         lines += ["Nets after routing: " + "; ".join(f"{r['net']} {'OPEN' if r['open'] else ''} {r['length_mm']:.1f} mm (ideal {r['ideal_mm']:.1f}), {r['vias']} vias" for r in obs["suspects"])]
+        lines += ["Problems on the best board:", *(f"- {p}" for p in obs["problems"][:6])] if obs.get("problems") else []
         return "\n".join(lines)
+
+    @staticmethod
+    def _last_layout(obs):
+        return next((h for h in reversed(obs.get("history") or []) if h["edits"][:1] and h["edits"][0].get("tool") == "place_layout"), None)
+
+    def _outcome(self, obs):
+        """How the last kick went: not routed, refused and why, or the layout's score."""
+        ops, best, before = self.pending
+        self.pending = None
+        tx = self._last_layout(obs)
+        if tx is None or tx is before:
+            return "the search settled back to a layout already routed, so it was not routed again"
+        if not (e := tx["edits"][0]).get("ok"):
+            return f"refused: {str(e.get('reason', ''))[:120]}"
+        scored = f"routed to {list(tx['score'])}" if tx.get("score") else "routed"
+        return f"{scored}: improved the best score to {list(obs['best'])}" if obs["best"] < best else f"{scored}; did not beat {list(best)}"
 
     def propose(self, s, obs, lay):
         if self.pending:
-            ops, best = self.pending
-            self.tried.append((ops, f"improved the best score to {list(obs['best'])}" if obs["best"] < best else f"did not beat {list(best)}"))
-            self.pending = None
+            self.tried.append((self.pending[0], self._outcome(obs)))
         tried = ["Kicks tried so far:", *(f"- {json.dumps(o)} -> {how}" for o, how in self.tried)] if self.tried else []
         self.m.messages = [{"role": "system", "content": KICK_PROMPT}, {"role": "user", "content": "\n".join([self.state(s, obs), *tried])}]
         if self.m.images:
@@ -447,6 +463,9 @@ class GemmaKick:
                 name, args = self.m._ask(KICK_TOOLS)
                 if name != "regroup" or not isinstance(args.get("ops"), list) or not 1 <= len(args["ops"]) <= 3:
                     raise ValueError("call regroup with 1-3 ops")
+                key = lambda ops: sorted(json.dumps(o, sort_keys=True) for o in ops)
+                if how := next((how for o, how in self.tried if key(o) == key(args["ops"])), None):
+                    raise ValueError(f"this exact kick was already tried and {how}. Propose a different one")
                 new = lay
                 for op in args["ops"]:
                     new = s.apply(new, op if isinstance(op, dict) else {})
@@ -457,6 +476,6 @@ class GemmaKick:
                 else:
                     self.m.messages.append({"role": "user", "content": f"That was not usable ({e}). Call regroup."})
                 continue
-            self.pending, self.m.note = (args["ops"], obs["best"]), str(args.get("why", ""))[:500]
+            self.pending, self.m.note = (args["ops"], obs["best"], self._last_layout(obs)), str(args.get("why", ""))[:500]
             return args["ops"], new
         return [], lay

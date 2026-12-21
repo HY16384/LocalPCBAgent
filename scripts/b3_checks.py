@@ -3,13 +3,13 @@
     b3_checks.py rank [TASK]    route 10 search layouts (6 near-optimal, 4 spread out) and compare placement_cost with the routed score; draw the best ones
     b3_checks.py kicks [TASK]   5 gemma4 kick proposals on the start board: do they parse, are they legal, how long does one take
 """
-import json, random, sys, time
+import collections, json, random, sys, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from pcb_agent import clean
 from pcb_agent.board import Board
-from pcb_agent.evaluate import VIA_COST_MM, drc, score
+from pcb_agent.evaluate import VIA_COST_MM, drc, problems, score
 from pcb_agent.loop import Harness, Limits
 from pcb_agent.model import GemmaKick, Model
 from pcb_agent.project import board_file, copy_project
@@ -33,15 +33,17 @@ def spearman(a, b):
     return 1 - 6 * sum((x - y) ** 2 for x, y in zip(ra, rb)) / (n * (n * n - 1))
 
 
-def rank(task):
+def rank(task, n=None):
+    """With n: only n near-optimal layouts, into <task>-n, to see what gets refused and which errors routing adds."""
     src, spec = TASKS / task / "board", Spec.load(TASKS / task / "spec.json")
     nets, refs, d0 = json.loads((TASKS / task / "reference.json").read_text())["nets"], spec.scope.allowed_refs, drc(board_file(TASKS / task / "board"))
     s = Search(Tools(src, spec), refs)
-    plan = [(30000, seed) for seed in range(6)] + [(n, 10 + i) for i, n in enumerate((300, 1500, 5000, 12000))]
+    plan = [(30000, seed) for seed in range(int(n))] if n else [(30000, seed) for seed in range(6)] + [(k, 10 + i) for i, k in enumerate((300, 1500, 5000, 12000))]
+    out = OUT / (f"{task}-{n}" if n else task)
     rows = []
     for i, (steps, seed) in enumerate(plan):
         lay, pc, _ = s.anneal({}, random.Random(seed), steps)
-        work = OUT / task / f"{i:02}"
+        work = out / f"{i:02}"
         copy_project(src, work)
         t = Tools(work, spec)
         t.known = d0
@@ -56,10 +58,14 @@ def rank(task):
             continue
         b = Board(board_file(work))
         block = sum(b.length(n) + VIA_COST_MM * b.vias(n) for n in nets)
-        rows.append(dict(i=i, steps=steps, placement_cost=round(pc, 1), score=list(sc), block_mm=round(block, 1), terms=clean.terms(b, refs), s=round(time.monotonic() - began)))
+        added = collections.Counter(p.split(":")[0] for p in problems(d, d0, 99) if p.startswith("new "))
+        rows.append(dict(i=i, steps=steps, placement_cost=round(pc, 1), score=list(sc), block_mm=round(block, 1), terms=clean.terms(b, refs),
+                         search=s.terms(lay), added=dict(added), open=[p[6:70] for p in problems(d, d0, 99) if p.startswith("open")], s=round(time.monotonic() - began)))
         print(json.dumps(rows[-1]), flush=True)
-    (OUT / task / "rank.json").write_text(json.dumps(rows, indent=1))
+    (out / "rank.json").write_text(json.dumps(rows, indent=1))
     print(f"refused {sum('refused' in r for r in rows)} of {len(rows)}")
+    if n:
+        return
     rows = [r for r in rows if "score" in r]
     if len(rows) < 3:
         return

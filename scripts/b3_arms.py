@@ -16,7 +16,7 @@ from pcb_agent.model import GemmaKick, Model
 from pcb_agent.project import board_file
 from pcb_agent.search import Layout, RandomKick
 from pcb_agent.spec import Spec
-TASKS, RUNS, STEP = ROOT / "runs/b2/tasks", ROOT / "runs/b3/runs", 300
+TASKS, RUNS, STEP = ROOT / "runs/b2/tasks", ROOT / "runs/b35/runs", 300
 ARMS = ("rules", "search", "gemma", "random")
 
 

@@ -11,7 +11,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from m2_tasks import cost, route
 from m2_vision import Place
 from pcb_agent import clean
-from pcb_agent.board import Board
+from pcb_agent.board import Board, outline
 from pcb_agent.evaluate import drc, errors, open_nets, score
 from pcb_agent.project import board_file, copy_project
 from pcb_agent.spec import NetWidth, Scope, Spec
@@ -53,6 +53,13 @@ def scatter(t, at, ics, small, rng):
     return out
 
 
+def to_edge(b, bbox, near=4):
+    """A box edge up to `near` mm inside the board edge moves out to it: a strip the router may not use but nothing else needs only refuses layouts."""
+    pts = [p for way in outline(b) for p in way]
+    edge = [min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)]
+    return [e if 0 < (v - e) * (1 if i < 2 else -1) <= near else v for i, (v, e) in enumerate(zip(bbox, edge))]
+
+
 def build(name):
     board, ics, small, rules, goal = BLOCKS[name]
     src, out, refs = ROOT / "runs/m0/src" / board, OUT / name, [*ics, *small]
@@ -60,7 +67,7 @@ def build(name):
     human, d0 = Board(board_file(src)), drc(board_file(src))
     nets = sorted({n for r in refs for n in human.nets_of(r) if len(human.pads[n]) > 1} - human.zone_nets)
     pts = [(p.x, p.y) for n in nets for p in human.pads[n]] + [p[3:5] for p in (human.yards[r] for r in refs)]
-    bbox = [round(f(v[i] for v in pts) + d, 1) for f, d in ((min, -4), (max, 4)) for i in (0, 1)]
+    bbox = to_edge(human, [round(f(v[i] for v in pts) + d, 1) for f, d in ((min, -4), (max, 4)) for i in (0, 1)])
     ruled = {n for r in rules for n in r["nets"]}
     spec = dict(version=1, goal=goal, cleanliness=True, scope=dict(allowed_refs=refs, allowed_nets=nets, allowed_bbox=bbox),
                 hard_constraints=dict(net_width=rules, no_width_rule=sorted(set(nets) - ruled)))

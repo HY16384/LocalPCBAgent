@@ -1,9 +1,11 @@
 """Checks that need neither KiCad nor the router.  python -m unittest discover tests"""
+import collections
 import http.server
 import json
 import re
 import tempfile
 import threading
+import types
 import time
 import unittest
 from pathlib import Path
@@ -1416,6 +1418,35 @@ class Fast(unittest.TestCase):
         radial = ((0, 0), {"N": 0, "S": 0, "E": 0, "W": 0})
         with mock.patch.object(tools, "_free_spots", lambda *a, **k: []):
             self.assertEqual(len(t._order(t.board, [("C1", 1, 0, 0, 1, None, radial), ("C2", 1, 0, 0, 1, None, radial)], set())), 2)
+
+    def test_layout_fixes_open_signal_nets_then_judges(self):
+        """B3.5: a routed layout with no added errors and 1-4 open gets quick reroutes of its open signal nets (not the pour's), then is judged."""
+        ns = types.SimpleNamespace
+        p = search.Layout()
+        p.began, p.start, p.tools, p.judge = 0, ns(pour={"GND"}), ns(scope=ns(allowed_nets=["SIG", "GND"])), True
+        obs = dict(results=[], score=[0, 2, 0, 0, 9], best=[0, 3, 0, 0, 5],
+                   suspects=[dict(net="GND", open=True, blocking_nets=[]), dict(net="SIG", open=True, blocking_nets=["X"])])
+        self.assertEqual([p.act(obs) for _ in range(3)], [("reroute_net", {"net": "SIG"}), ("reroute_nets", {"nets": ["SIG", "X"]}), ("revert", {"reason": "back to the best board"})])
+        p.judge = True
+        self.assertEqual(p.act(dict(obs, results=[dict(ok=False)]))[0], "submit")
+        self.assertEqual(p.act(obs)[0], "revert")   # a refused layout gets no reroutes
+        p.judge = True
+        self.assertEqual(p.act(obs)[0], "reroute_net")
+        self.assertEqual(p.act(dict(obs, score=[1, 2, 0, 0, 9]))[0], "revert")   # a fix that broke DRC stops the fixing
+
+    def test_gemma_kick_refuses_a_repeat(self):
+        """B3.5: a kick already tried is sent back with its outcome, and the model asked again."""
+        same, other = [dict(op="turn_cluster", ref="U1", angle=180)], [dict(op="swap", ref="C1", other="C2")]
+        replies, answers = iter([("regroup", dict(why="", ops=same)), ("regroup", dict(why="", ops=other))]), []
+        m = types.SimpleNamespace(stats=collections.Counter(), images=False, call_id=1, note=None, messages=[],
+                                  _answer=answers.append)
+        m._ask = lambda tools, r=replies: (m.messages.append({"role": "assistant"}), next(r))[1]
+        k = model.GemmaKick(m)
+        k.tried = [(same, "routed to [0, 4, 0, 0, 300]; did not beat [0, 3, 0, 0, 350]")]
+        s = types.SimpleNamespace(ics=[], small=[], cluster={}, b=types.SimpleNamespace(poses={}), cost=lambda lay: 0, terms=lambda lay: {}, apply=lambda lay, op: lay)
+        self.assertEqual(k.propose(s, dict(best=[0, 3], crossings=[], suspects=[], problems=["open: SIG"]), {})[0], other)
+        self.assertIn("already tried", answers[0]["reason"])
+        self.assertIn("open: SIG", m.messages[1]["content"])
 
 if __name__ == "__main__":
     unittest.main()
