@@ -361,15 +361,16 @@ class Tools:
     def place_layout(self, moves, route=True):
         """A layout from a search that already checked every spot: parts go exactly there, radius 0, and parts already there stay."""
         plan = [(m["ref"], *self._at(m["ref"], m["x"], m["y"], m["angle"]), 0) for m in moves]
+        lift = [m["ref"] for m in moves]   # parts that stay put still have their tracks lifted, as the search did
         plan = [m for m in plan if math.hypot(m[1], m[2]) >= .05 or round(m[3]) % 360]
         if not plan:
             raise Rejected("every part is already there")
         try:   # a whole layout is judged by the score: a net it leaves open counts there, so it is not refused
-            return self._poses(plan, route, keep_all=False)
+            return self._poses(plan, route, keep_all=False, lift=lift)
         except Rejected as e:   # the search lifted the zone stubs of block parts that stay put here; a quarter millimetre clears them
             if not str(e).startswith("no free spot"):
                 raise
-            return self._poses([(*m[:4], GRID_MM) for m in plan], route, keep_all=False)
+            return self._poses([(*m[:4], GRID_MM) for m in plan], route, keep_all=False, lift=lift)
 
     def _at(self, ref, x, y, angle):
         if ref not in self.board.poses:
@@ -457,7 +458,7 @@ class Tools:
     def _pose(self, ref, dx, dy, angle, route, radius=SNAP_MM, side=None, radial=None):
         return self._poses([(ref, dx, dy, angle, radius, side, radial)], route)
 
-    def _poses(self, moves, route, keep_all=True):
+    def _poses(self, moves, route, keep_all=True, lift=()):
         """Move parts as one edit: (ref, dx, dy, turn, radius[, side[, radial]]) each. All their tracks are lifted first, and a part that has not moved yet
         is left out of the search for the others' free spots, so parts can swap places. Then their nets are routed together."""
         b, refs, one = self.board, [m[0] for m in moves], len(moves) == 1
@@ -469,13 +470,13 @@ class Tools:
                 raise Rejected(f"{ref} may not be moved")
             if not (dx or dy or angle % 360):
                 raise Rejected("the move is zero")
-        nets = set().union(*map(b.nets_of, refs))
+        nets = set().union(*map(b.nets_of, [*refs, *lift]))
         zone = nets & b.zone_nets
         signal = {n for n in nets - zone if len(b.pads[n]) > 1 or any(c.net == n for c in b.copper)}   # an unconnected pin has nothing to route
         signal |= {p for n in signal if (p := self._partner(n))}
         if signal:
             self._routable(signal)
-        stripped = list({c.span: c for r in refs for c in b.local_zone_copper(r)}.values())
+        stripped = list({c.span: c for r in {*refs, *lift} for c in b.local_zone_copper(r)}.values())
         with self._scratch() as s:
             base = b.without(self._unlocked(signal) + stripped)
             s.write(base)

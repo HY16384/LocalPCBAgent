@@ -22,7 +22,7 @@ GRID, SETTLE_MM, INSET_MM = .25, (3, 8), 1   # a part is put on this grid; a kic
 STEPS, T0, T1, KICK_T = 30000, 20, .2, .1   # anneal steps per round, start and end temperature (mm of cost), and the start temperature after a kick (times T0)
 POLISH_S = 210   # seconds kept at the end for Scripted to polish the best board; rounds run until then (B3's 4 fixed rounds left 48-75% to polish)
 FIX_OPEN, FIX_EDITS = (1, 4), 3   # a layout that adds no errors and leaves this many open gets at most FIX_EDITS reroutes of open signal nets first
-OPPOSITE_MM, OPPOSITE_COST = .8, 5   # mm of search cost for each pad within OPPOSITE_MM of a same-net pad on the other side, or a pour-net pad
+OPPOSITE_MM, OPPOSITE_COST = .8, 5   # mm of search cost for each pad within OPPOSITE_MM of a same-net pad on the other side (a pour pad over another pad is fine: the designer does it)
 # overlapping one there: B3's tof U2 on top of J1 left J1.5 and U2.5 0.2 mm apart, open. A cost and not a ban: the designer's U2 sits on J1 too.
 SPOKES, SPOKE_COST, SPOKE_GAP, SPOKE_REACH = 3, 4, .2, .25   # a pour pad wants SPOKES of its four spoke ways free of other pads; each one short costs
 # SPOKE_COST mm. B3's camera: of GND pads with 2 ways free 42% ended starved_thermal after routing, with 3 12%, with 4 none. Tracks do the rest.
@@ -134,7 +134,7 @@ class Search:
                 for q, c, half in self.under.get(_side(p), ()):
                     if math.dist((p.x, p.y), (q.x, q.y)) < (math.hypot(p.w, p.h) + math.hypot(q.w, q.h)) / 2 + OPPOSITE_MM:
                         gap = pad_to_track(p, c) - half
-                        n += p.net and p.net == q.net and gap < OPPOSITE_MM or (p.net in self.pour or q.net in self.pour) and gap <= 0
+                        n += p.net and p.net == q.net and gap < OPPOSITE_MM
             self._below[key] = n
         return self._below[key]
 

@@ -1410,8 +1410,9 @@ class Fast(unittest.TestCase):
             s.apply({}, {"op": "turn_cluster", "ref": "C1", "angle": 90})   # not an IC
         moves = s.moves(lay)
         self.assertTrue(search.same(moves, s.moves(lay)) and not search.same(moves, s.moves({})))
-        with mock.patch.object(Tools, "_poses", lambda _, plan, route, keep_all=True: (plan, keep_all)):   # a layout may leave a net open: the score judges it
-            self.assertEqual(t.call("place_layout", {"moves": [*moves[:1], dict(moves[1], x=10, y=0, angle=0)]}), ([("C1", 10, 0, 0, 0)], False))
+        with mock.patch.object(Tools, "_poses", lambda _, plan, route, keep_all=True, lift=(): (plan, keep_all, lift)):   # a layout may leave a net open: the score judges it
+            self.assertEqual(t.call("place_layout", {"moves": [*moves[:1], dict(moves[1], x=10, y=0, angle=0)]}),
+                             ([("C1", 10, 0, 0, 0)], False, ["C1", "C2"]))   # B3.5: C2 stays put, but its tracks are lifted as the search lifted them
     def test_order_survives_a_part_without_a_spot(self):
         """B3 arm 1 crashed in _order: a part with no free spot and a radial turn table (place_near) asked _spot_turn about spot None."""
         t = Tools(self.src)
