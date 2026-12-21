@@ -28,6 +28,7 @@ def _schema(description, required, **properties):
 
 
 SNAP_MM, NEAR_MM = 3, 7   # how far from the requested spot a part may end up: a plain move, and place_near
+ORDER_STEPS = 2000   # partial orders to look at when several parts move together
 TRIES = 3   # free-looking spots to try before giving up
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
@@ -453,7 +454,8 @@ class Tools:
             if not (dx or dy or angle % 360):
                 raise Rejected("the move is zero")
         nets = set().union(*map(b.nets_of, refs))
-        zone, signal = nets & b.zone_nets, nets - b.zone_nets
+        zone = nets & b.zone_nets
+        signal = {n for n in nets - zone if len(b.pads[n]) > 1 or any(c.net == n for c in b.copper)}   # an unconnected pin has nothing to route
         signal |= {p for n in signal if (p := self._partner(n))}
         if signal:
             self._routable(signal)
@@ -524,10 +526,10 @@ class Tools:
             radial = rest[1] if len(rest) > 1 else None
             x, y, rot, _ = b.poses[ref]
             spots = _free_spots(s.board, ref, (x + dx, y + dy), angle, radius, signal, self.classes, self.scope,
-                                set(refs[i + 1:]), placed=placed, side=side, radial=radial)
+                                set(refs) - {ref}, placed=placed, side=side, radial=radial)   # s.board has every part at its old place still
             spots = [q for q in spots if _spot_turn(q, angle, radial) % 360 or math.dist(q, (x, y)) >= .05]
             if not spots:
-                raise Rejected(f"no free spot for {ref} within {radius} mm of there")
+                return False   # placing them one by one may still find room
             nx, ny = spots[0]
             chosen_turn = _spot_turn((nx, ny), angle, radial)
             chosen.append((ref, nx, ny, chosen_turn, (rot + chosen_turn) % 360))
@@ -651,8 +653,9 @@ class Tools:
 
     def _order(self, b, moves, own):
         """The order of moves whose first free spots lie nearest to where each part was asked, tried on the lifted board without placing or routing.
-        Depth first, nearest spot first, so the first full order is the greedy one and the bound cuts most of the others short."""
-        refs, memo, best = {m[0] for m in moves}, {}, [math.inf, moves]
+        Depth first, nearest spot first, so the first full order is the greedy one and the bound cuts most of the others short.
+        ponytail: at most ORDER_STEPS steps, which is every order of 6 parts; with more, the best order found by then."""
+        refs, memo, best, steps = {m[0] for m in moves}, {}, [math.inf, moves], itertools.count()
 
         def spot(m, placed):
             key = (m[0], frozenset(placed))
@@ -671,7 +674,7 @@ class Tools:
             return memo[key]
 
         def search(done, placed, cost):
-            if cost >= best[0]:
+            if cost >= best[0] or next(steps) >= ORDER_STEPS:
                 return
             if len(done) == len(moves):
                 best[:] = cost, done
@@ -953,6 +956,7 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), pla
     """Up to `tries` places near `want` where the part touches no other part, no track that stays and no board edge, nearest first and 1 mm apart.
     Parts in `ignore` are about to move away and do not count. `placed` holds (ref, centre, turn) of parts put elsewhere in a plan
     that is only being tried out; their refs belong in `ignore` too, so only their new places count. `among`: check only these places."""
+    ignore = {*ignore, *(m[0] for m in placed)}
     x, y = b.poses[ref][:2]
     turns = set(radial[1].values()) if radial is not None else {angle}
     shaped = {t: _shape(b, ref, want, t) for t in turns}

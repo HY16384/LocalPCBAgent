@@ -2,6 +2,7 @@
 import collections
 import json
 import math
+import os
 import re
 import subprocess
 import tempfile
@@ -22,7 +23,8 @@ def drc(pcb, save=False):
         out = Path(tmp) / "drc.json"
         p = subprocess.run([CLI, "pcb", "drc", "--format", "json", "--severity-all", "--refill-zones",
                             *(["--save-board"] if save else []), "-o", str(out), str(pcb)],
-                           capture_output=True, text=True, timeout=300)
+                           capture_output=True, text=True, timeout=300,
+                           env={**os.environ, "KICAD_DOCUMENTS_HOME": tmp})   # KiCad looks for add-on libraries in ~/Documents, and hangs there while macOS waits for permission
         if p.returncode or not out.exists():
             raise RuntimeError(f"kicad-cli DRC failed: {p.stdout}{p.stderr}")
         d = json.loads(file_names(out.read_text(), Path(pcb).read_text()))

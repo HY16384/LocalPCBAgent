@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pcb_agent import evaluate, loop, model, policies, view
+from pcb_agent import evaluate, loop, model, policies, tools, view
 from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
@@ -995,6 +995,43 @@ class Fast(unittest.TestCase):
                              "Move C2 next to C1.1 (W)")
             self.assertEqual(view.say({"type": "edit", "tool": "place_group", "args": {"moves": [{"ref": "C2", "pad": "C1.1", "side": "S"}, {"ref": "R1", "x": 30, "y": 2}]}, "result": {"ok": True, "changed": True}})["title"],
                              "Move C2 next to C1.1 (S), R1 to (30, 2)")
+
+    def test_order_of_many_parts_is_capped(self):
+        """Every order of 14 parts costs the same until the last part, so the bound cuts nothing: the step limit must."""
+        refs = [f"C{i}" for i in range(14)]
+        b, calls = mock.Mock(poses={r: (0, 0, 0, "F.Cu") for r in refs}), []
+        def spots(_, ref, want, *a, **k):
+            calls.append(ref)
+            return [(1 + .01 * (len(calls) % 7), 0)]
+        with mock.patch.object(tools, "_free_spots", spots), mock.patch.object(tools, "ORDER_STEPS", 300):
+            got = Tools(self.src)._order(b, [(r, 1, 0, 0, 3) for r in refs], set())
+        self.assertEqual(sorted(m[0] for m in got), sorted(refs))
+        self.assertLess(len(calls), 300 * 14 * 2)
+
+    def test_group_move_swaps_two_parts(self):
+        """C1 and C2 trade places in one batch: each may take the spot the other leaves."""
+        def fake_run(_, s, script, *ops):
+            txt = s.board.text
+            for i in (i for i, o in enumerate(ops) if o == "set"):
+                ref, nx = ops[i + 1], ops[i + 2]
+                txt = re.sub(rf'\(at [^)]+\) (\(property "Reference" "{ref}"\))', rf"(at {nx:g} 0) \1", txt)
+            s.write(txt)
+        def no_seq(*_):
+            raise AssertionError("the batch should place both parts")
+        t = Tools(self.src)
+        with mock.patch.object(Tools, "_run", fake_run), mock.patch.object(Tools, "_place_seq", no_seq), \
+                mock.patch.object(Tools, "_hits", lambda *_: {"unconnected_items": [], "violations": []}):
+            t._poses([("C1", 10, 0, 0, .5), ("C2", -10, 0, 0, .5)], route=False)
+        self.assertEqual([t.board.poses[r][0] for r in ("C1", "C2")], [10, 0])
+
+    def test_unconnected_pin_does_not_block_a_move(self):
+        """R1's second pin is alone on net X(1): the move needs no permission for it and does not route it."""
+        (self.src / "b.kicad_pcb").write_text(BOARD.replace("(locked yes)", ""))
+        t, calls = Tools(self.src, Spec(Scope(["R1"], ["SIG2"]))), []
+        with mock.patch.object(Tools, "_place_batch", lambda *_: True), mock.patch.object(Tools, "_place_seq", lambda _, s, base, *__: ({"unconnected_items": [], "violations": []}, base)), \
+                mock.patch.object(Tools, "_route", lambda _, s, nets, *o: calls.append(nets)), mock.patch.object(Tools, "_kept", lambda *_: None):
+            t._poses([("R1", 1, 0, 0, 1)], route=True)
+        self.assertEqual(calls[0], ["SIG2"])
 
     def test_poses_uses_move_via_cost_and_falls_back(self):
         """_poses routes with MOVE_VIA_COST (--via-cost 200) and falls back to default routing if incomplete or lost."""

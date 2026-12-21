@@ -3,6 +3,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -25,7 +26,7 @@ def krt(script, *args, safe=True, timeout=300):
     t = time.monotonic()
     p = subprocess.Popen([sys.executable, "-X", "utf8", str(KRT / script), *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                         env={**os.environ, **(SAFE_ENV if safe else {})})
+                         env={**os.environ, "KICAD_DOCUMENTS_HOME": tempfile.gettempdir(), **(SAFE_ENV if safe else {})})   # KRT starts kicad-cli, which hangs in ~/Documents: see evaluate.drc
     try:
         log, _ = p.communicate(timeout=timeout)
     except BaseException:
