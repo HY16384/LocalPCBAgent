@@ -394,3 +394,69 @@ class GemmaEscape:
             self.stats["invalid_replies"] += 1
             self.m._answer({"ok": False, "reason": why})
         return None
+
+
+KICK_PROMPT = """You help a search program tidy the placement of a block of parts on a PCB. Positions are in mm; y points down.
+The search moves one or two parts at a time and keeps what lowers its cost: ideal track length + 1 per crossing connection
++ 1.5 per small part out of line with its neighbour + 1 per mm a decoupling capacitor sits from its supply pin.
+It is stuck in a local minimum. Propose 1-3 regroupings it cannot find by small steps, from this vocabulary only:
+  {"op": "turn_cluster", "ref": IC, "angle": 90|180|270}   turn an IC together with the small parts it serves, about the IC
+  {"op": "shift_cluster", "ref": IC, "dx": mm, "dy": mm}    move an IC with its parts, at most 10 mm
+  {"op": "swap", "ref": A, "other": B}                     two small parts trade places (e.g. an L/C chain the other way round)
+  {"op": "turn", "ref": PART, "angle": 90|180|270}
+Afterwards the search settles the parts again and the block is routed. Aim at what the search cannot see: connections that stay open
+or need vias after routing, and crossings that only a larger change can undo."""
+KICK_TOOLS = [_tool("regroup", "Propose 1-3 regroupings.", {"type": "object", "required": ["why", "ops"], "properties": {
+    "why": {"type": "string", "description": "One sentence: what is stuck and how this frees it."},
+    "ops": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "object", "required": ["op", "ref"], "properties": {
+        "op": {"type": "string", "enum": ["turn_cluster", "shift_cluster", "swap", "turn"]}, "ref": {"type": "string"}, "other": {"type": "string"},
+        "angle": {"type": "number"}, "dx": {"type": "number"}, "dy": {"type": "number"}}}}}})]
+
+
+class GemmaKick:
+    """Arm 3's kick source: the best routed board as a placement picture, what code measured on it, and how earlier kicks did."""
+    name = "gemma"
+
+    def __init__(self, m, tries=3):
+        self.m, self.tries, self.tried, self.pending = m, tries, [], None
+        self.stats = m.stats
+
+    def describe(self):
+        return dict(model=self.m.model, seed=self.m.seed, reasoning=self.m.reasoning, prompt=hashlib.sha256(json.dumps([KICK_PROMPT, KICK_TOOLS]).encode()).hexdigest()[:12])
+
+    def state(self, s, obs):
+        lines = [f"Score of the best routed board: {list(obs['best'])}. Search cost now {s.cost({}):.1f}, {s.terms({})}."]
+        for ic in s.ics:
+            lines.append(f"IC {ic} at {[round(v, 2) for v in s.b.poses[ic][:2]]}, angle {s.b.poses[ic][2]:g}; it serves {', '.join(s.cluster[ic]) or 'nothing'}")
+        lines += [f"{r} at {[round(v, 2) for v in s.b.poses[r][:2]]}, angle {s.b.poses[r][2]:g}" for r in s.small]
+        lines += ["Crossing connections: " + ("; ".join(f"{c['a']} ({c['net_a']}) x {c['b']} ({c['net_b']})" for c in obs["crossings"]) or "none")]
+        lines += ["Nets after routing: " + "; ".join(f"{r['net']} {'OPEN' if r['open'] else ''} {r['length_mm']:.1f} mm (ideal {r['ideal_mm']:.1f}), {r['vias']} vias" for r in obs["suspects"])]
+        return "\n".join(lines)
+
+    def propose(self, s, obs, lay):
+        if self.pending:
+            ops, best = self.pending
+            self.tried.append((ops, f"improved the best score to {list(obs['best'])}" if obs["best"] < best else f"did not beat {list(best)}"))
+            self.pending = None
+        tried = ["Kicks tried so far:", *(f"- {json.dumps(o)} -> {how}" for o, how in self.tried)] if self.tried else []
+        self.m.messages = [{"role": "system", "content": KICK_PROMPT}, {"role": "user", "content": "\n".join([self.state(s, obs), *tried])}]
+        if self.m.images:
+            self.m._picture(obs, dict(view="placement"))
+        for _ in range(self.tries):
+            try:
+                name, args = self.m._ask(KICK_TOOLS)
+                if name != "regroup" or not isinstance(args.get("ops"), list) or not 1 <= len(args["ops"]) <= 3:
+                    raise ValueError("call regroup with 1-3 ops")
+                new = lay
+                for op in args["ops"]:
+                    new = s.apply(new, op if isinstance(op, dict) else {})
+            except (BadReply, ValueError) as e:
+                self.stats["invalid_replies"] += 1
+                if self.m.call_id and self.m.messages[-1]["role"] == "assistant":
+                    self.m._answer({"ok": False, "reason": str(e)})
+                else:
+                    self.m.messages.append({"role": "user", "content": f"That was not usable ({e}). Call regroup."})
+                continue
+            self.pending, self.m.note = (args["ops"], obs["best"]), str(args.get("why", ""))[:500]
+            return args["ops"], new
+        return [], lay

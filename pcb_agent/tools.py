@@ -28,6 +28,7 @@ def _schema(description, required, **properties):
 
 
 SNAP_MM, NEAR_MM = 3, 7   # how far from the requested spot a part may end up: a plain move, and place_near
+GRID_MM = .25   # place_layout's fallback radius
 ORDER_STEPS = 2000   # partial orders to look at when several parts move together
 TRIES = 3   # free-looking spots to try before giving up
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
@@ -59,6 +60,8 @@ SCHEMAS = {
     "place_group": _schema("Move 2-6 parts together (lifted together so they can swap) using pad or x/y.", ["moves"],
                            moves={"type": "array", "minItems": 2, "maxItems": 6, "items": {"type": "object", "required": ["ref"], "properties": dict(
                                ref=_STR, pad={**_STR, "description": "Target pad on an unmoved part."}, x=_NUM, y=_NUM, angle=_ANGLE, side=_SIDE)}}, route=_ROUTE),
+    "place_layout": _schema("Put parts at exact x, y and angle as one edit (no snapping), then route them.", ["moves"],
+                            moves={"type": "array", "minItems": 1, "items": {"type": "object", "required": ["ref", "x", "y", "angle"], "properties": dict(ref=_STR, x=_NUM, y=_NUM, angle=_ANGLE)}}, route=_ROUTE),
     "move_component": _schema("Shift part by dx, dy mm (snaps within 3 mm).", ["ref", "dx", "dy"], ref=_STR, dx=_NUM, dy=_NUM, route=_ROUTE),
     "rotate_component": _schema("Rotate part by angle deg.", ["ref", "angle"], ref=_STR, angle=_NUM, route=_ROUTE),
 }
@@ -355,6 +358,19 @@ class Tools:
         result = self._poses(plan, route)
         return {**result, "order": list(result["now_at"])} if len(plan) > 1 else result   # the order used
 
+    def place_layout(self, moves, route=True):
+        """A layout from a search that already checked every spot: parts go exactly there, radius 0, and parts already there stay."""
+        plan = [(m["ref"], *self._at(m["ref"], m["x"], m["y"], m["angle"]), 0) for m in moves]
+        plan = [m for m in plan if math.hypot(m[1], m[2]) >= .05 or round(m[3]) % 360]
+        if not plan:
+            raise Rejected("every part is already there")
+        try:   # a whole layout is judged by the score: a net it leaves open counts there, so it is not refused
+            return self._poses(plan, route, keep_all=False)
+        except Rejected as e:   # the search lifted the zone stubs of block parts that stay put here; a quarter millimetre clears them
+            if not str(e).startswith("no free spot"):
+                raise
+            return self._poses([(*m[:4], GRID_MM) for m in plan], route, keep_all=False)
+
     def _at(self, ref, x, y, angle):
         if ref not in self.board.poses:
             raise Rejected(f"unknown part {ref!r}")
@@ -441,7 +457,7 @@ class Tools:
     def _pose(self, ref, dx, dy, angle, route, radius=SNAP_MM, side=None, radial=None):
         return self._poses([(ref, dx, dy, angle, radius, side, radial)], route)
 
-    def _poses(self, moves, route):
+    def _poses(self, moves, route, keep_all=True):
         """Move parts as one edit: (ref, dx, dy, turn, radius[, side[, radial]]) each. All their tracks are lifted first, and a part that has not moved yet
         is left out of the search for the others' free spots, so parts can swap places. Then their nets are routed together."""
         b, refs, one = self.board, [m[0] for m in moves], len(moves) == 1
@@ -509,7 +525,7 @@ class Tools:
             still = sorted(signal) if incomplete else []
             if untapped and self._mend(s, untapped):
                 still += sorted({n for n, *_ in untapped})   # left open rather than refusing the move
-            if route:
+            if route and keep_all:
                 self._kept(s, sorted(signal))
             result = self._accept(s, nets | signal, set(refs), stripped)
         still += [n for n in sorted(signal) if n not in still and len(self.board.pads[n]) > 1 and not self.board.length(n)]

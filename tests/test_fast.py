@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from pcb_agent import evaluate, loop, model, policies, tools, view
+from pcb_agent import evaluate, loop, model, policies, search, tools, view
 from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
@@ -1397,6 +1397,19 @@ class Fast(unittest.TestCase):
         self.assertEqual(calls, [(["SIG"], ("--via-cost", 200)), (["SIG"], ())])
         self.assertEqual(res["maybe_open"], [])
         self.assertEqual(round(t.board.length("SIG"), 1), 13.0)
+    def test_search_swap_and_exact_layout(self):
+        """B3: a swap kick trades two parts' places on the lifted board; place_layout passes exact spots (radius 0) and leaves out parts already there."""
+        t = Tools(self.src, Spec(Scope(["C1", "C2"], ["SIG"])))
+        s = search.Search(t, ["C1", "C2"])
+        lay = s.apply({}, {"op": "swap", "ref": "C1", "other": "C2"})
+        self.assertEqual(lay, {"C1": (10, 0, 0), "C2": (-10, 0, 0)})
+        self.assertTrue(s.legal(lay, ["C1", "C2"]))
+        with self.assertRaises(ValueError):
+            s.apply({}, {"op": "turn_cluster", "ref": "C1", "angle": 90})   # not an IC
+        moves = s.moves(lay)
+        self.assertTrue(search.same(moves, s.moves(lay)) and not search.same(moves, s.moves({})))
+        with mock.patch.object(Tools, "_poses", lambda _, plan, route, keep_all=True: (plan, keep_all)):   # a layout may leave a net open: the score judges it
+            self.assertEqual(t.call("place_layout", {"moves": [*moves[:1], dict(moves[1], x=10, y=0, angle=0)]}), ([("C1", 10, 0, 0, 0)], False))
 
 if __name__ == "__main__":
     unittest.main()

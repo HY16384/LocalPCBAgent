@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 from pcb_agent.board import Board, Pad, flylines, overlap, pad_to_track, point_to_track, segments_cross as _segments_cross, spanning
 from pcb_agent.project import board_file
+from pcb_agent.search import moved
 from pcb_agent.render import around, both, corners, is_hole, part_shapes, render_to_png
 BOARDS = ["tof", "battery-charger", "interface", "vl53l9cx", "fpga"]   # development boards only
 OLD, LIMIT_S, GAP = "181d105", 600, 1.5   # the commit with the old renderer; the longest run without asking; mm beside a part that must be free
@@ -44,24 +45,6 @@ class Place:
 grow = lambda p, by: p._replace(w=p.w + 2 * by, h=p.h + 2 * by)
 hit = lambda pt, boxes: any(q.covers(pt) for q in boxes)
 square = lambda x, y, half: [x - half, y - half, x + half, y + half]
-
-
-def moved(b, changes):
-    """The board with parts moved by {ref: (dx, dy, turn)}. In memory only, and without their tracks: the placement view draws none."""
-    out = copy.copy(b)
-
-    def shift(p):
-        if p.ref not in changes:
-            return p
-        dx, dy, turn = changes[p.ref]
-        x, y = b.poses[p.ref][:2]
-        c, s, u, v = math.cos(math.radians(turn)), math.sin(math.radians(turn)), p.x - x, p.y - y
-        return p._replace(x=x + u * c + v * s + dx, y=y - u * s + v * c + dy, angle=p.angle + turn)
-    out.pads = collections.defaultdict(list, {n: [shift(p) for p in ps] for n, ps in b.pads.items()})
-    out.loose = [shift(p) for p in b.loose]
-    out.yards, out.bodies = ({r: shift(p) for r, p in boxes.items()} for boxes in (b.yards, b.bodies))
-    out.poses = {r: (x + changes[r][0], y + changes[r][1], a + changes[r][2], l) if r in changes else (x, y, a, l) for r, (x, y, a, l) in b.poses.items()}
-    return out
 
 
 def legal(new, refs):
