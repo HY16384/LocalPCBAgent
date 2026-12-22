@@ -68,7 +68,8 @@ class Board:
         self.text = Path(path).read_text()
         self.copper, self.poses = [], {}
         self.yards, self.bodies = {}, {}   # ref: its courtyard / its body (the Fab layer) as a box, in the form of a pad
-        self.kinds = {}   # ref: footprint name
+        self.kinds, self.values = {}, {}   # ref: footprint name / the part's value
+        self.locked = set()   # refs of locked footprints
         self.zone_nets, self.pads, self.loose = set(), collections.defaultdict(list), []   # loose: pads without a net
         self.pours = []   # (net, layers, outline points) of each pour
         t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
@@ -110,6 +111,9 @@ class Board:
         x, y, rot = ([float(v) for v in val(f, "at")] + [0.0])[:3]
         self.poses[ref] = (x, y, rot, val(f, "layer")[0])
         self.kinds[ref] = f[1]
+        self.values[ref] = next((p[2] for p in kids(f, "property") if p[1] == "Value"), "")
+        if val(f, "locked") == ["yes"]:
+            self.locked.add(ref)
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
         for found, layer in ((self.yards, ".CrtYd"), (self.bodies, ".Fab")):
             pts = []

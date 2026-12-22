@@ -1,5 +1,6 @@
 """Hybrid Layout Spec: the Manager's rules. The edit scope, minimum widths, differential pairs, nets kept apart, routing order and placement hints."""
 import collections
+import copy
 import dataclasses
 import fnmatch
 import json
@@ -17,12 +18,17 @@ MOVABLE = re.compile(r"(R|C|L|FB)\d+")
 POWER_NAME = re.compile(r"(?!.*(^|[/_])(EN|FB|SS|PG|MODE)_)(.*/)?([A-Z]+_)?([+-]?\d+V\d*(_[A-Z]+)?|[+-]?\d+\.\d+V|V(CC|DD|BAT|IN|BUS|SYS|OUT|ANA)\w*|B[+-]|BAT[+-]?|SW|PMID)", re.I)
 
 
+def within(box, pt):
+    return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
+
+
 @dataclasses.dataclass
 class Scope:
     allowed_refs: list | None = None
     allowed_nets: list | None = None
     allowed_bbox: list | None = None   # where new copper may go, and parts too unless place_bbox is given
     place_bbox: list | None = None     # where parts may go: a rail that feeds a far IC needs more room for its tracks than the parts do
+    keepout: list = dataclasses.field(default_factory=list)   # boxes where no pad of a movable part may stand, such as a bus corridor; tracks may cross them
 
     def check(self, b):
         bad = [r for r in self.allowed_refs or [] if r not in b.poses] + [n for n in self.allowed_nets or [] if n not in b.pads]
@@ -33,15 +39,16 @@ class Scope:
             raise ValueError(f"allowed_nets with pads outside allowed_bbox can never be rerouted: {outside}")
         if self.place_bbox and not (self.inside(self.place_bbox[:2]) and self.inside(self.place_bbox[2:])):
             raise ValueError("place_bbox must lie inside allowed_bbox")
+        if bad := [k for k in self.keepout if len(k) != 4 or not (k[0] < k[2] and k[1] < k[3])]:
+            raise ValueError(f"keepout boxes must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1: {bad}")
 
     def inside(self, pt):
-        return not self.allowed_bbox or (self.allowed_bbox[0] <= pt[0] <= self.allowed_bbox[2]
-                                         and self.allowed_bbox[1] <= pt[1] <= self.allowed_bbox[3])
+        return not self.allowed_bbox or within(self.allowed_bbox, pt)
 
     def holds(self, pt):
         """Whether a pad may stand here."""
         box = self.place_bbox or self.allowed_bbox
-        return not box or box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
+        return (not box or within(box, pt)) and not any(within(k, pt) for k in self.keepout)
 
     def can_move(self, ref):
         return ref in self.allowed_refs if self.allowed_refs is not None else bool(MOVABLE.fullmatch(ref or ""))
@@ -267,7 +274,11 @@ class Spec:
 
     @classmethod
     def load(cls, path):
-        d = json.loads(Path(path).read_text())
+        return cls.parse(json.loads(Path(path).read_text()))
+
+    @classmethod
+    def parse(cls, d):
+        d = copy.deepcopy(d)
         if d.pop("version", None) != 1:
             raise ValueError("the spec needs \"version\": 1")
         hard = d.pop("hard_constraints", {})

@@ -1480,6 +1480,8 @@ class Fast(unittest.TestCase):
             refs, w = [], {}
             def __init__(self, tools, refs, w):
                 built.append(tools.now)
+            def evict(self, lay):
+                return lay
             def sweep(self, lay, rng, deadline):
                 did.append("sweep")
                 return lay
@@ -1578,6 +1580,21 @@ class Fast(unittest.TestCase):
         self.assertEqual(search.Search(t, ["C1"]).box, [-2, -2, 12, 2])
         with self.assertRaisesRegex(ValueError, "place_bbox"):
             Scope(allowed_bbox=tight, place_bbox=wide).check(t.board)
+
+    def test_keepout_moves_parts_out_and_lets_tracks_through(self):
+        """Phase 1: a part that starts in a keepout must leave it first, or place_layout refuses every layout."""
+        scope = Scope(["C1"], ["SIG"], [-10, -10, 20, 10], keepout=[[-3, -2, 3, 2]])
+        self.assertEqual([(scope.inside(p), scope.holds(p)) for p in ((0, 0), (0, 5))], [(True, False), (True, True)])
+        s = search.Search(Tools(self.src, Spec(scope)), ["C1"])
+        self.assertFalse(s.legal({}, ["C1"]))
+        lay = s.evict({})
+        self.assertTrue(s.legal(lay, ["C1"], roomy=False))
+        self.assertEqual(s.evict(lay), lay)
+        scope.keepout = [[-50, -50, 50, 50]]
+        with self.assertRaisesRegex(ValueError, "outside the keepout"):
+            search.Search(Tools(self.src, Spec(scope)), ["C1"]).evict({})
+        with self.assertRaisesRegex(ValueError, "keepout"):
+            Scope(keepout=[[3, 0, 1, 1]]).check(Board(self.src / "b.kicad_pcb"))
 
     def test_gemma_kick_refuses_a_repeat(self):
         """B3.5: a kick already tried is sent back with its outcome, and the model asked again."""

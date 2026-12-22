@@ -16,6 +16,7 @@ import time
 
 from . import clean
 from .policies import Scripted, pour_fixes
+from .spec import within
 from .board import Copper, pad_to_track
 from .tools import _free_spots, _shape
 
@@ -41,8 +42,10 @@ class Inset:
         self.box = [min(x0 + INSET_MM, *(p[0] for p in pads)), min(y0 + INSET_MM, *(p[1] for p in pads)),
                     max(x1 - INSET_MM, *(p[0] for p in pads)), max(y1 - INSET_MM, *(p[1] for p in pads))]
 
+        self.keepout = scope.keepout
+
     def holds(self, pt):
-        return self.box[0] <= pt[0] <= self.box[2] and self.box[1] <= pt[1] <= self.box[3]
+        return within(self.box, pt) and not any(within(k, pt) for k in self.keepout)
 
 
 class Roomy:
@@ -254,6 +257,20 @@ class Search:
                 self._set(lay, r, spot[0], self.centre(lay, r)[1])
         return lay
 
+    def evict(self, lay):
+        """The layout with every part that stands in a keepout moved to the nearest free spot outside. The anneal only checks parts it moves,
+        so one left inside would stay there, and place_layout would refuse every layout."""
+        lay = dict(lay)
+        for r in self.refs:
+            at, turn = self.centre(lay, r)
+            if any(within(k, (p.x, p.y)) for k in self.scope.keepout for p in _shape(self.b, r, at, turn)[0]):
+                x0, y0, x1, y1 = self.box
+                spot = next((q for mm in (*SETTLE_MM, math.dist((x0, y0), (x1, y1))) for roomy in (True, False) if (q := self._spot(lay, r, mm, roomy))), None)
+                if not spot:
+                    raise ValueError(f"no free spot for {r} outside the keepout boxes")
+                self._set(lay, r, spot[0], turn)
+        return lay
+
     def _step(self, lay, rng):
         """One small random change: (new layout, parts it moved)."""
         lay, r, k = dict(lay), rng.choice(self.refs), rng.random()
@@ -388,9 +405,9 @@ class Layout:
             # always the best board as the harness has it now: a layout searched on the start board can land on a via routed since, and is refused
             s, ops, end = Search(self.tools, self.start.refs, self.start.w), [], self.began + self.seconds - POLISH_S
             if fresh:   # C1: the sweep makes layouts 6-13% cheaper than one hot anneal
-                lay = s.sweep({}, rng, deadline=end)
+                lay = s.sweep(s.evict({}), rng, deadline=end)
             else:
-                ops, lay = self.kick.propose(s, obs, {})
+                ops, lay = self.kick.propose(s, obs, s.evict({}))
             lay, cost, steps = s.anneal(lay, rng, self.steps, T0 * KICK_T, end)
             moves = s.moves(lay)
             new = not any(same(moves, m) for m in self.routed)

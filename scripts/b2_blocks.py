@@ -13,8 +13,9 @@ sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from m2_tasks import cost, route
 from m2_vision import Place
 from pcb_agent import clean
-from pcb_agent.board import Board, outline
+from pcb_agent.board import Board
 from pcb_agent.evaluate import drc, errors, open_nets, problems, score
+from pcb_agent.manager import to_edge
 from pcb_agent.project import board_file, copy_project
 from pcb_agent.spec import NetWidth, Scope, Spec
 from pcb_agent.tools import Rejected, SNAP_MM, Tools, _free_spots
@@ -48,7 +49,7 @@ HELD = {
 # So acoustic-array counts as a development board from here on.
 VARIANTS = {
     "acoustic-power-wide": ("acoustic-power", 5, False, {}),
-    "acoustic-power-c5": ("acoustic-power", 5, True, {"C201": "U2.1", "C202": "U2.3", "C206": "U3.1", "C207": "U3.5", "C208": "U3.5", "C210": "U4.5", "C211": "U4.5"}),
+    "acoustic-power-c5": ("acoustic-power", 5, True, {"C201": "U2.1", "C202": "U2.1", "C206": "U3.1", "C207": "U3.5", "C208": "U3.5", "C210": "U4.5", "C211": "U4.5"}),
 }
 
 
@@ -96,13 +97,6 @@ def scatter(t, at, ics, small, rng):
         else:
             return None
     return out
-
-
-def to_edge(b, bbox, near=4):
-    """A box edge up to `near` mm inside the board edge moves out to it: a strip the router may not use but nothing else needs only refuses layouts."""
-    pts = [p for way in outline(b) for p in way]
-    edge = [min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts)]
-    return [e if 0 < (v - e) * (1 if i < 2 else -1) <= near else v for i, (v, e) in enumerate(zip(bbox, edge))]
 
 
 def setup(name, out):
