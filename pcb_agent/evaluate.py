@@ -135,7 +135,7 @@ def score(b, d, spec=None, start=None):
     With `cleanliness` in the spec, the last one also counts crossings, parts out of line and stray capacitors, in mm.
     Errors added come first, counted per type, so a board that trades open connections for new errors never wins."""
     added = sum((errors(d) - errors(start)).values()) if start else 0
-    tidy = clean.penalty(b, [r for r in b.poses if spec.scope.can_move(r)]) if spec and spec.cleanliness else 0
+    tidy = clean.penalty(b, [r for r in b.poses if spec.scope.can_move(r)], owners=spec.decouple) if spec and spec.cleanliness else 0
     return added, len(d["unconnected_items"]), sum(errors(d).values()), len(spec.violations(b)) if spec else 0, round(routing_cost(b) + tidy, 1)
 
 

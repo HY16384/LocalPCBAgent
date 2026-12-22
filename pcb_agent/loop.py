@@ -67,8 +67,9 @@ class Harness:
         # One suspect is described in full and drawn: the worst one not routed in the last transaction. So an open net comes back every other time.
         recent = {n for h in self.history[-1:] for r in h["edits"] for n in [r["args"].get("net"), *(r["args"].get("nets") or [])] if isinstance(n, str)}
         focus = [self.tools.describe_net(s["net"]) for s in sorted(suspects[:10], key=lambda s: s["net"] in recent)[:1]]
-        return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.allowed_bbox,  history=self.history[-10:],
+        return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.place_bbox or scope.allowed_bbox, history=self.history[-10:],
                     focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
+                    pours=sorted(n for n in b.zone_nets if any(scope.can_move(p.ref) for p in b.pads[n])),
                     problems=problems(self.tools.known, self.start_drc), constraint_violations=self.broken(), suspects=suspects[:10],
                     crossings=self.tools.crossings(), parts=self.tools.describe_parts(), nets=sorted(nets),
                     movable=sorted(r for r in b.poses if scope.can_move(r)), hints=self.tools.spec.macro_hints,

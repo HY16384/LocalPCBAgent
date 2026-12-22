@@ -42,20 +42,37 @@ HELD = {
     "rp2350-clock": ("RP2350_80QFN_minimal", ["Y1"], ["C3", "C4", "R2"],
                      [], "Place and route the crystal Y1 with its load capacitors and series resistor: short direct traces, few vias, tidy rows."),
 }
-# The same start with allowed_bbox grown by this many mm on each side. Made after the first C4 run: there KRT took +1V2, which also feeds the FPGA,
-# 3.5 mm outside acoustic-power's box, and all 4 of search's layouts were refused for it.
-WIDER = {"acoustic-power-wide": ("acoustic-power", 5)}
+# The same start board under another spec: allowed_bbox grown by mm on each side, place_bbox the old box or not, and which pin each capacitor serves.
+# -wide was made after the first C4 run: there KRT took +1V2, which also feeds the FPGA, 3.5 mm outside acoustic-power's box, and all 4 of search's
+# layouts were refused for it. -c5 came after the second, where parts wandered in the wider box and U4's capacitors ended beside a microphone.
+# So acoustic-array counts as a development board from here on.
+VARIANTS = {
+    "acoustic-power-wide": ("acoustic-power", 5, False, {}),
+    "acoustic-power-c5": ("acoustic-power", 5, True, {"C201": "U2.1", "C202": "U2.3", "C206": "U3.1", "C207": "U3.5", "C208": "U3.5", "C210": "U4.5", "C211": "U4.5"}),
+}
 
 
-def widen(name):
-    base, mm = WIDER[name]
+def variant(name):
+    base, mm, fence, owners = VARIANTS[name]
     out = ROOT / "runs/c4/tasks" / name
     shutil.rmtree(out, ignore_errors=True)
     shutil.copytree(out.with_name(base), out)
     spec = json.loads((out / "spec.json").read_text())
-    spec["scope"]["allowed_bbox"] = [round(v + d * mm, 1) for v, d in zip(spec["scope"]["allowed_bbox"], (-1, -1, 1, 1))]
+    box = spec["scope"]["allowed_bbox"]
+    spec["scope"]["allowed_bbox"] = [round(v + d * mm, 1) for v, d in zip(box, (-1, -1, 1, 1))]
+    if fence:
+        spec["scope"]["place_bbox"] = box
+    if owners:
+        spec["decouple"] = owners
     (out / "spec.json").write_text(json.dumps(spec, indent=1))
-    print(f"{name}: {base} with allowed_bbox {spec['scope']['allowed_bbox']}")
+    s, human = Spec.load(out / "spec.json"), Board(board_file(ROOT / "runs/heldout" / HELD[base][0]))
+    Tools(out / "board", s)   # checks the spec against the board
+    ref = json.loads((out / "reference.json").read_text())
+    refs = s.scope.allowed_refs
+    ref.update(score=score(human, drc(board_file(ROOT / "runs/heldout" / HELD[base][0])), s), terms=clean.terms(human, refs, s.decouple))
+    (out / "reference.json").write_text(json.dumps(ref))
+    print(f"{name}: {spec['scope']['allowed_bbox']}, parts in {spec['scope'].get('place_bbox')}\n   designer {ref['score']} {ref['terms']}\n"
+          f"   start {clean.terms(Board(board_file(out / 'board')), refs, s.decouple)}")
 
 
 def scatter(t, at, ics, small, rng):
@@ -128,7 +145,7 @@ def build(name):
     ics, small, refs, nets, bbox, human, d0, pcb, s, t = setup(name, out)
     bare = pcb.read_text()
     with t._scratch() as lifted:
-        lifted.write(t.board.without({c.span: c for r in refs for c in t.board.local_zone_copper(r)}.values()))
+        lifted.write(t.board.without(t.board.local_zone_copper(*refs)))
         at = Place(lifted.board)
     for seed in range(40):
         if not (change := scatter(t, at, ics, small, random.Random(f"{name} {seed}"))):
@@ -156,4 +173,4 @@ def build(name):
 if __name__ == "__main__":
     checking = sys.argv[1:2] == ["check"]
     for task in sys.argv[1 + checking:] or BLOCKS:
-        (check if checking else widen if task in WIDER else build)(task)
+        (check if checking else variant if task in VARIANTS else build)(task)

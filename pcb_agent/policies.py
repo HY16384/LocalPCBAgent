@@ -11,12 +11,15 @@ POUR_NETS, POUR_MM = 4, 5   # nets tried per cut-off pour piece, nearest first, 
 
 
 def pour_fixes(obs):
-    """(net, layer) to reroute off the layer of a cut-off pour piece, nearest net first: its track is likely what closes the piece off.
-    On interface-near the culprit was the nearest of four nets, about 2 mm away."""
-    pieces = [m.groups() for p in obs.get("problems") or () if (m := PIECE.search(p))]
+    """[((net, how), call)] for open connections of pours. A pin of the block that is cut off from its pour gets the net rejoined: on acoustic-power
+    U4's +1V8 output stayed open because only signal nets were tried. For a cut-off pour piece, the nets on its layer are rerouted off it, nearest first:
+    a track is likely what closes the piece off. On interface-near the culprit was the nearest of four nets, about 2 mm away."""
+    problems = obs.get("problems") or ()
+    out = [((n, "rejoin"), ("reroute_net", {"net": n})) for n in obs.get("pours") or () if any(p.startswith(f"open: {n}: ") for p in problems)]
+    pieces = [m.groups() for p in problems if (m := PIECE.search(p))]
     if not pieces:
-        return []
-    b, out = Board(obs["pcb"]), []
+        return out
+    b = Board(obs["pcb"])
     for layer, *box in pieces:
         x0, x1, y0, y1 = map(float, box)
         gap = lambda q: math.hypot(max(x0 - q[0], 0, q[0] - x1), max(y0 - q[1], 0, q[1] - y1))
@@ -24,7 +27,7 @@ def pour_fixes(obs):
         for c in b.copper:
             if c.net in obs["nets"] and c.layer == layer:
                 near[c.net] = min(near.get(c.net, POUR_MM), *map(gap, c.points))
-        out += [(n, layer) for n, d in sorted(near.items(), key=lambda kv: kv[1]) if d < POUR_MM][:POUR_NETS]
+        out += [((n, "off " + layer), ("reroute_net", {"net": n, "avoid_layer": layer})) for n, d in sorted(near.items(), key=lambda kv: kv[1]) if d < POUR_MM][:POUR_NETS]
     return out
 
 
@@ -55,12 +58,13 @@ class Scripted:
         if obs["results"]:
             return "submit", {}
         if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
-            unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:-1] == self.best[:-1] else set()
-            self.best, self.tried = obs["best"], {t for t in self.tried if t[0] in unfinished}
-        for net, layer in pour_fixes(obs):   # a split pour first: it counts as open
-            if (net, "off " + layer) not in self.tried:
-                self.tried.add((net, "off " + layer))
-                return "reroute_net", {"net": net, "avoid_layer": layer}
+            shorter = self.best and obs["best"][:-1] == self.best[:-1]
+            unfinished = {r["net"] for r in obs["suspects"] if r["open"]}
+            self.best, self.tried = obs["best"], {t for t in self.tried if shorter and (t[0] in unfinished or t[1] == "rejoin")}
+        for key, call in pour_fixes(obs):   # pours first: they count as open
+            if key not in self.tried:
+                self.tried.add(key)
+                return call
         for unfinished, how in [(True, "plain"), (True, "with blockers")]:
             for row in (r for r in obs["suspects"] if r["open"] == unfinished):
                 if (call := self._try(row, how)):

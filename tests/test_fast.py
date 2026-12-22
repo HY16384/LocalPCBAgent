@@ -269,6 +269,7 @@ class Fast(unittest.TestCase):
         self.assertEqual(len(b.local_zone_copper("C1")), 2)
         gone = {c.points for c in b.local_zone_copper("C2")}
         self.assertNotIn(((15.0, 0.0), (21.0, 0.0)), gone)          # this one touches J1's pad
+        self.assertIn(((15.0, 0.0), (21.0, 0.0)), {c.points for c in b.local_zone_copper("C2", "J1")})   # and serves nobody once both move
 
     def test_snapshot_is_exact(self):
         copy_project(self.src, self.dir / "work")
@@ -552,9 +553,15 @@ class Fast(unittest.TestCase):
                                        (two, [via, pour("B.Cu", -5, 5)], still, None)):
             (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join([layers, part("U", 0, "GND", "SIG"), *extra]) + ")")
             t = Tools(self.src)
-            with t._scratch() as s, mock.patch.object(Tools, "_drc", lambda *_: d):
+            with t._scratch() as s, mock.patch.object(Tools, "_drc", lambda _, at: still if any(c.size > 1 for c in at.board.copper) else d):
                 ok = t._tap(s, "GND", "1", "U")
                 new = [c for c in s.board.copper if c.net == "GND" and c.points != ((-1.0, 2.0),)]
+                clean = s.board.without(new)
+                for main, drawn in ((.4, .4), (5, .25)):   # as wide as most of the net, or the class width where that does not fit
+                    s.write(clean)
+                    with mock.patch.dict(t.widths, GND=(main, main, main)):
+                        self.assertEqual(t._tap(s, "GND", "1", "U"), ok)
+                    self.assertEqual({c.size for c in s.board.copper if c.net == "GND" and c.kind != "via"}, {drawn} if want else set())
             self.assertEqual(ok, bool(want), (layers[-30:], extra, want))
             if want == "track":   # straight down to the via at (-1, 2)
                 self.assertEqual([(c.kind, c.points) for c in new], [("segment", ((-1.0, 0.0), (-1.0, 2.0)))])
@@ -581,11 +588,11 @@ class Fast(unittest.TestCase):
                                                                            '(zone (net "GND") (layer "B.Cu"))']) + ")")
             t = Tools(self.src, Spec(scope=Scope(allowed_bbox=[-5, -5, 5, 5])))
 
-            def route(self, s, nets):
+            def route(self, s, nets, *_):
                 text = s.board.text.replace(old, "") if drops else s.board.text
                 s.write(text[:text.rstrip().rfind(")")] + "\n".join(adds) + ")")
                 return False
-            with t._scratch() as s, mock.patch.object(Tools, "_route", route), mock.patch.object(Tools, "_drc", lambda *_: after):
+            with t._scratch() as s, mock.patch.object(Tools, "_route", route), mock.patch.object(Tools, "_drc", lambda _, at: after if near in at.board.text else d("U")):
                 self.assertEqual(t._mend(s, [("GND", "1", "U")]), open_)
                 gnd = sorted(c.points for c in s.board.copper if c.net == "GND")
             self.assertEqual(gnd, sorted([((-3.0, 3.0),)] + [((-1.0, 0.0), (-1.0, 3.0))] * len(kept)))
@@ -1486,9 +1493,69 @@ class Fast(unittest.TestCase):
         obs = dict(pcb="x", nets=["FAR", "NEAR", "NEXT", "TOP"], suspects=[], results=[], best=[0, 1, 0, 0, 9],
                    problems=["open: the GND pour is split: the piece on B.Cu at x 19.0 to 20.4, y 8.5 to 9.3 is cut off from the rest"])
         with mock.patch.object(policies, "Board", lambda _: b):
-            self.assertEqual(policies.pour_fixes(obs), [("NEAR", "B.Cu"), ("NEXT", "B.Cu")])
             p = policies.Scripted()
             self.assertEqual([p.act(obs) for _ in range(2)], [("reroute_net", {"net": n, "avoid_layer": "B.Cu"}) for n in ("NEAR", "NEXT")])
+
+    def test_a_block_pin_cut_off_from_its_pour_is_rejoined(self):
+        """C5: acoustic-power's U4 output stayed open, because +1V8 has a pour and is no net of the scope. Polish now asks for it, and the tool allows it for a movable part."""
+        obs = dict(pcb="x", nets=["SIG"], pours=["+1V8", "GND"], suspects=[], results=[], best=[0, 2, 0, 0, 9],
+                   problems=["open: +1V8: track on F.Cu at (1.0, 2.0) <-> U4.5 at (3.0, 4.0), 2.8 mm apart", "open: the GND pour is split: the pour on F.Cu is in pieces"])
+        p = policies.Scripted()
+        self.assertEqual([p.act(obs)[1:] for _ in range(1)], [({"net": "+1V8"},)])
+        self.assertEqual(p.act(dict(obs, best=[0, 2, 0, 0, 8]))[0], "escalate")   # a shorter board is no reason to try the same rejoin again
+        plane = lambda net, layer: f'(zone (net "{net}") (layer "{layer}") (polygon (pts (xy -9 -9) (xy 9 -9) (xy 9 9))))'
+        text = BOARD.replace('(layers (0 "F.Cu" signal) (2 "B.Cu" signal))', '(layers\n (0 "F.Cu" signal)\n (4 "In1.Cu" signal)\n (6 "In2.Cu" signal)\n (2 "B.Cu" signal))')
+        (self.src / "b.kicad_pcb").write_text(text[:-1] + plane("+1V8", "In1.Cu") + plane("+1V8", "In2.Cu") + plane("GND", "In2.Cu") + plane("+1V8", "B.Cu") + ")")
+        t = Tools(self.src, Spec(Scope(["C1"], ["SIG"], [-3, -3, 13, 3])))
+        wide = lambda *p: track("GND", *p).replace("width 0.2", "width 0.8")
+        joins, detour, tail, far = track("GND", 1, 0, 1, -1), wide(5, 2, 7, 2), wide(7, 2, 7, 1), wide(40, 0, 41, 0)   # far: KRT also tidies the net outside the box
+        had, asked = t.board.counts(), []
+
+        def route(s, nets, *options, **k):
+            asked.extend(options)
+            s.write(s.board.text[:-1] + "\n" + "\n".join([joins, detour, tail, far]) + ")")
+        drc = lambda at: dict(violations=[], unconnected_items=[dict(items=[dict(description="Zone [GND] on B.Cu")])] * (2 - any(c.points == ((1, 0), (1, -1)) for c in at.board.copper)))
+        with mock.patch.object(t, "_route", route), mock.patch.object(t, "_drc", drc), mock.patch.dict(t.widths, GND=(.3, .3, .2)):
+            t.call("reroute_net", {"net": "GND"})
+        self.assertEqual([(c[2], c[5]) for c in t.board.counts() - had], [(((1, -1), (1, 0)), .3)])   # only what joins the pad, and as wide as most of the net
+        self.assertEqual(asked, ["--layers", "F.Cu", "In1.Cu", "In2.Cu", "B.Cu", "--layer-costs", 1, -1, 1, 1])   # not through the plane that is only +1V8's
+        tapped = []   # a pad that a tap joins never goes to KRT
+        opened = lambda at: dict(violations=[], unconnected_items=[] if tapped else [dict(items=[dict(description="Pad 2 [GND] of C1 on F.Cu")])])
+        with mock.patch.object(t, "_drc", opened), mock.patch.object(t, "_tap", lambda s, *p: tapped.append(p) or True), mock.patch.object(t, "_rejoin", self.fail):
+            t.call("reroute_net", {"net": "GND"})
+        self.assertEqual(tapped, [("GND", "2", "C1")])
+        with self.assertRaisesRegex(Rejected, "outside allowed_nets"):   # no part of the block is on the net
+            Tools(self.src, Spec(Scope([], ["SIG"]))).call("reroute_net", {"net": "GND"})
+
+    def test_decouple_names_the_pin_a_part_serves(self):
+        """C5: C210 stood 15 mm from its regulator, beside a microphone on the same supply, and the score saw nothing wrong."""
+        cap = part("C9", 4, "+1V8", "GND")
+        ic = lambda ref, x: part(ref, x, "+1V8", "GND").replace("(pad", '(pad "3" smd rect (at 0 1) (size .6 .6) (layers "F.Cu") (net "+1V8")) (pad', 1)
+        more = "".join(part(f"C{k}", 100 + 5 * k, "+1V8", "GND") for k in range(20, 24)) + part("R9", 200, "X", "GND") + part("R8", 210, "GND", "GND")
+        (self.src / "b.kicad_pcb").write_text('(kicad_pcb (layers (0 "F.Cu" signal)) ' + ic("U1", 0) + cap + ic("U4", 40) + more + ")")
+        b = Board(self.src / "b.kicad_pcb")
+        stray = lambda owners=None: evaluate.clean.terms(b, ["C9"], owners)["stray_mm"]
+        self.assertAlmostEqual(stray(), 3.162, 3)                       # U1.3, the nearest
+        self.assertAlmostEqual(stray({"C9": "U4"}), 36, 3)              # U4.1 at x 39, from C9.1 at x 3
+        self.assertAlmostEqual(stray({"C9": "U4.3"}), 37.014, 3)
+        classes = types.SimpleNamespace(board_min=.1)
+        Spec(Scope(["C9"], []), decouple={"C9": "U4.3"}).check(b, classes)
+        for bad in ({"C9": "U7"}, {"C9": "U4.2"}, {"C9": "R9"}, {"C20": "U4"}):   # not there; only ground shared, twice; may not move
+            self.assertRaisesRegex(ValueError, "decouple", Spec(Scope(["C9"], []), decouple=bad).check, b, classes)
+        with mock.patch.object(Tools, "_scratch", Tools._scratch):
+            s = search.Search(Tools(self.src, Spec(Scope(["U1", "U4", "C9"], []), decouple={"C9": "U4.3"})), ["U1", "U4", "C9"])
+        self.assertEqual(s.cluster, {"U1": [], "U4": ["C9"]})           # it turns and shifts with U4, though U1 is nearer
+
+    def test_place_bbox_fences_parts_and_allowed_bbox_tracks(self):
+        """C5: +1V2 needed 3.5 mm more room round the FPGA than the parts did."""
+        wide, tight = [-10, -10, 20, 10], [-3, -3, 13, 3]
+        s = Scope(["C1"], ["SIG"], wide, tight)
+        self.assertEqual([(s.inside(p), s.holds(p)) for p in ((0, 0), (0, 5), (0, 50))], [(True, True), (True, False), (False, False)])
+        self.assertEqual([Scope(allowed_bbox=tight).holds(p) for p in ((0, 0), (0, 5))], [True, False])
+        t = Tools(self.src, Spec(s))
+        self.assertEqual(search.Search(t, ["C1"]).box, [-2, -2, 12, 2])
+        with self.assertRaisesRegex(ValueError, "place_bbox"):
+            Scope(allowed_bbox=tight, place_bbox=wide).check(t.board)
 
     def test_gemma_kick_refuses_a_repeat(self):
         """B3.5: a kick already tried is sent back with its outcome, and the model asked again."""

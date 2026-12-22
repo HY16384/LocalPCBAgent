@@ -51,7 +51,7 @@ def table():
             marks = range(STEP, int(end["seconds"]) + STEP, STEP)   # a run that stopped early keeps its final score
             best = five(end["best"])
             print(f"  {arm:7} open {end['start'][1]:2}->{best[1]:2}  added {best[0]}  errors {best[2]}  rules {best[3]}  score {best[-1]:7.1f}  block nets {cost:6.1f} mm"
-                  f" = {100 * cost / ref['routing_mm']:4.0f}%  terms {clean.terms(b, refs)}  best at {last:4.0f}/{end['seconds']:.0f} s  {end['stop']}"
+                  f" = {100 * cost / ref['routing_mm']:4.0f}%  terms {clean.terms(b, refs, spec.decouple)}  best at {last:4.0f}/{end['seconds']:.0f} s  {end['stop']}"
                   + "".join(f"  | {m // 60} min {(s := [s for t, s in timeline if t <= m][-1])[1]}o/{s[-1]:.0f}" for m in marks))
 
 

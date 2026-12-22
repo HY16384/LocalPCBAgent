@@ -170,12 +170,13 @@ class Board:
             text = text[:start] + text[end:]
         return text
 
-    def local_zone_copper(self, ref):
-        """Zone-net tracks and vias that serve only this part's pads."""
+    def local_zone_copper(self, *refs):
+        """Zone-net tracks and vias that serve only these parts' pads. Parts that move together must be asked about together: a track between two of them
+        serves neither alone, and once stayed behind as a dead stub that counted as open."""
         gone = {}
-        for net in self.nets_of(ref) & self.zone_nets:
-            mine = [p for p in self.pads[net] if p.ref == ref]
-            others = [p for p in self.pads[net] if p.ref != ref]
+        for net in set().union(*map(self.nets_of, refs)) & self.zone_nets:
+            mine = [p for p in self.pads[net] if p.ref in refs]
+            others = [p for p in self.pads[net] if p.ref not in refs]
             live = [c for c in self.copper if c.net == net and not c.locked]
             front = [c for c in live if any(p.covers(q, c.layer) for p in mine for q in c.points)]
             while front:

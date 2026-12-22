@@ -3,7 +3,8 @@ before anything is routed, and the Board Score adds the same penalty to the rout
 
 crossings    connections of these parts that cross another connection
 out_of_line  small parts that stand beside another one without sharing a centre line or an edge with it (0 to 1 each)
-stray_mm     how far parts without a signal, such as decoupling capacitors, are from the supply pin they serve: no other length counts that
+stray_mm     how far parts without a signal, such as decoupling capacitors, are from the supply pin they serve: no other length counts that.
+             The pin is the one the spec's `decouple` names (`owners`), or else the nearest of any IC on that supply
 """
 import collections
 import itertools
@@ -15,16 +16,17 @@ WEIGHTS = {"crossings": 1.0, "out_of_line": 1.5, "stray_mm": 1.0}   # mm of trac
 NEAR, SLACK, FULL = 2.5, .05, .3   # parts this close stand beside each other; an offset up to SLACK is in line, from FULL it counts in full (mm)
 
 
-def terms(b, refs):
+def terms(b, refs, owners=None):
     refs = {r for r in refs if r in b.poses}
     pads = collections.defaultdict(list)
     for p in (p for ps in [*b.pads.values(), b.loose] for p in ps):
         pads[p.ref].append(p)
     lines = flylines(b, refs)
-    crossings = sum((k[3] or l[3]) and k[0] != l[0] and segments_cross(k[1][3:5], k[2][3:5], l[1][3:5], l[2][3:5]) for k, l in itertools.combinations(lines, 2))
+    ours, rest = [k for k in lines if k[3]], [k for k in lines if not k[3]]
+    crossings = sum(k[0] != l[0] and segments_cross(k[1][3:5], k[2][3:5], l[1][3:5], l[2][3:5]) for k, l in itertools.chain(itertools.combinations(ours, 2), itertools.product(ours, rest)))
     small = [y for r, y in b.yards.items() if len(pads[r]) == 2]
     return {"crossings": crossings, "out_of_line": round(sum(_out_of_line(y, small) for y in small if y.ref in refs), 3),
-            "stray_mm": round(sum(_stray(b, pads[r], pads) for r in refs if len(pads[r]) == 2), 3)}
+            "stray_mm": round(sum(_stray(b, pads[r], pads, (owners or {}).get(r)) for r in refs if len(pads[r]) == 2), 3)}
 
 
 def _out_of_line(a, small):
@@ -51,7 +53,17 @@ def _out_of_line(a, small):
     return mean(v) if (v := axes(bool)) else min(axes(lambda _: True), default=0)
 
 
-def _stray(b, own, pads):
+def owned(b, own, pads, owner):
+    """(a part's pad, the owner's pad) for every pad of its owner ("U4", or one pin, "U4.5") on a net they share other than ground."""
+    ref, _, pin = (owner, "", "") if owner in pads else owner.rpartition(".")
+    nets = {p.net: p for p in own if p.net}
+    nets.pop(max(nets, key=lambda n: len(b.pads[n])), None) if len(nets) > 1 else None   # ground has more pads
+    return [(nets[q.net], q) for q in pads.get(ref, ()) if q.net in nets and pin in ("", q.name)]
+
+
+def _stray(b, own, pads, owner=None):
+    if owner:
+        return min(math.dist(p[3:5], q[3:5]) for p, q in owned(b, own, pads, owner))
     named = [p for p in own if p.net]
     if len(named) < 2 or any(p.net not in b.zone_nets and 2 <= len(b.pads[p.net]) <= RAIL_PADS for p in named):
         return 0
@@ -59,15 +71,15 @@ def _stray(b, own, pads):
     return min((math.dist(p[3:5], q[3:5]) for q in b.pads[p.net] if len(pads[q.ref]) > 2), default=0)
 
 
-def penalty(b, refs, weights=WEIGHTS):
-    return sum(weights[k] * v for k, v in terms(b, refs).items())
+def penalty(b, refs, weights=WEIGHTS, owners=None):
+    return sum(weights[k] * v for k, v in terms(b, refs, owners).items())
 
 
 def ideal(b, refs):
     """Shortest possible length of the signal nets on these parts."""
-    return sum(ideal_length(b.pads[n]) for n in sorted({n for r in refs for n in b.nets_of(r)} - b.zone_nets) if len(b.pads[n]) > 1)
+    return sum(ideal_length(b.pads[n]) for n, ps in sorted(b.pads.items()) if n not in b.zone_nets and len(ps) > 1 and any(p.ref in refs for p in ps))
 
 
-def placement_cost(b, refs, weights=WEIGHTS):
+def placement_cost(b, refs, weights=WEIGHTS, owners=None):
     """The last tier of the Board Score before routing: ideal length instead of routed length and vias."""
-    return ideal(b, refs) + penalty(b, refs, weights)
+    return ideal(b, refs) + penalty(b, refs, weights, owners)

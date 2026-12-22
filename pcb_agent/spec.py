@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 from .board import pair_partner, point_to_track, track_length
+from .clean import owned
 
 # Without a scope, only these parts may move. Shifting a connector, microphone or mounting hole can
 # shorten a trace and still ruin the product, and boards rarely lock such parts.
@@ -20,7 +21,8 @@ POWER_NAME = re.compile(r"(?!.*(^|[/_])(EN|FB|SS|PG|MODE)_)(.*/)?([A-Z]+_)?([+-]
 class Scope:
     allowed_refs: list | None = None
     allowed_nets: list | None = None
-    allowed_bbox: list | None = None
+    allowed_bbox: list | None = None   # where new copper may go, and parts too unless place_bbox is given
+    place_bbox: list | None = None     # where parts may go: a rail that feeds a far IC needs more room for its tracks than the parts do
 
     def check(self, b):
         bad = [r for r in self.allowed_refs or [] if r not in b.poses] + [n for n in self.allowed_nets or [] if n not in b.pads]
@@ -29,10 +31,17 @@ class Scope:
         outside = [n for n in self.allowed_nets or [] if any(not self.inside((p.x, p.y)) for p in b.pads[n])]
         if outside:
             raise ValueError(f"allowed_nets with pads outside allowed_bbox can never be rerouted: {outside}")
+        if self.place_bbox and not (self.inside(self.place_bbox[:2]) and self.inside(self.place_bbox[2:])):
+            raise ValueError("place_bbox must lie inside allowed_bbox")
 
     def inside(self, pt):
         return not self.allowed_bbox or (self.allowed_bbox[0] <= pt[0] <= self.allowed_bbox[2]
                                          and self.allowed_bbox[1] <= pt[1] <= self.allowed_bbox[3])
+
+    def holds(self, pt):
+        """Whether a pad may stand here."""
+        box = self.place_bbox or self.allowed_bbox
+        return not box or box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
 
     def can_move(self, ref):
         return ref in self.allowed_refs if self.allowed_refs is not None else bool(MOVABLE.fullmatch(ref or ""))
@@ -251,6 +260,7 @@ class Spec:
     apart: list = dataclasses.field(default_factory=list)
     route_first: list = dataclasses.field(default_factory=list)     # nets the router takes before all others, in this order
     macro_hints: list = dataclasses.field(default_factory=list)     # [{"ref", "near": pad, "side"}]: where Mover puts a part first; soft
+    decouple: dict = dataclasses.field(default_factory=dict)        # {"C210": "U4.5" or "U4"}: the pin or IC a part serves; clean.py measures its stray distance to it
     cleanliness: bool = False                                       # add the penalty in clean.py to the routing cost. Off for older tasks, so their scores stay comparable
     goal: str = ""                                                  # shown to the model, never scored
     declared: bool = False                                          # False when the run has no spec file
@@ -263,7 +273,7 @@ class Spec:
         hard = d.pop("hard_constraints", {})
         spec = cls(Scope(**d.pop("scope", {})), [NetWidth(**r) for r in hard.pop("net_width", [])], hard.pop("no_width_rule", []),
                    [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), [Apart(**r) for r in hard.pop("apart", [])],
-                   d.pop("route_first", []), d.pop("macro_hints", []), d.pop("cleanliness", False), d.pop("goal", ""), True)
+                   d.pop("route_first", []), d.pop("macro_hints", []), d.pop("decouple", {}), d.pop("cleanliness", False), d.pop("goal", ""), True)
         for k in ("design_intent", "macro_floorplan"):   # not used yet
             d.pop(k, None)
         if d or hard:
@@ -304,6 +314,11 @@ class Spec:
         if bad := [n for n in self.route_first if n not in b.pads]:
             raise ValueError(f"route_first names nets that are not on the board: {bad}")
         pads = {f"{p.ref}.{p.name}" for ps in b.pads.values() for p in ps}
+        by_ref = collections.defaultdict(list)
+        for p in (p for ps in [*b.pads.values(), b.loose] for p in ps):
+            by_ref[p.ref].append(p)
+        if bad := {r: o for r, o in self.decouple.items() if not self.scope.can_move(r) or len(by_ref.get(r, ())) != 2 or not owned(b, by_ref[r], by_ref, o)}:
+            raise ValueError(f"decouple {bad}: needs a movable two-pad part, and an IC or a pin (U4 or U4.5) that shares a net with it other than ground")
         for h in self.macro_hints:
             if (set(h) - {"ref", "near", "side"} or h.get("ref") not in b.poses or not self.scope.can_move(h["ref"]) or h.get("near") not in pads
                     or h["near"].rsplit(".", 1)[0] == h["ref"] or h.get("side") not in (None, "N", "S", "E", "W")):

@@ -9,6 +9,7 @@ own free-spot check says so, so place_layout can put the parts exactly there. Re
 """
 import collections
 import copy
+import itertools
 import math
 import random
 import time
@@ -36,11 +37,11 @@ class Inset:
     """The scope with its box shrunk by INSET_MM, so the router has room inside it; never past where the parts start."""
     def __init__(self, scope, b, refs):
         pads = [(p.x, p.y) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref in refs]
-        x0, y0, x1, y1 = scope.allowed_bbox or (-1e9, -1e9, 1e9, 1e9)
+        x0, y0, x1, y1 = scope.place_bbox or scope.allowed_bbox or (-1e9, -1e9, 1e9, 1e9)
         self.box = [min(x0 + INSET_MM, *(p[0] for p in pads)), min(y0 + INSET_MM, *(p[1] for p in pads)),
                     max(x1 - INSET_MM, *(p[0] for p in pads)), max(y1 - INSET_MM, *(p[1] for p in pads))]
 
-    def inside(self, pt):
+    def holds(self, pt):
         return self.box[0] <= pt[0] <= self.box[2] and self.box[1] <= pt[1] <= self.box[3]
 
 
@@ -94,7 +95,7 @@ class Search:
         self.t, self.refs, self.w, self.own, self.classes = t, list(refs), weights, t.scope.allowed_nets, Roomy(t.classes)
         self.tight = Roomy(t.classes, 0)   # the full clearance and no channel: at the edit tools' 80% a layout passes here and then fails KiCad's DRC
         gone = {c.span: c for c in t.board.copper if c.net in self.own and not c.locked}
-        gone.update({c.span: c for r in refs for c in t.board.local_zone_copper(r)})
+        gone.update({c.span: c for c in t.board.local_zone_copper(*refs)})
         with t._scratch() as s:
             s.write(t.board.without(list(gone.values())))
             self.b = s.board
@@ -103,7 +104,12 @@ class Search:
         self.ics = [r for r in self.refs if count[r] > 2]
         big = max(b.pads, key=lambda n: len(b.pads[n]))   # ground: everything shares it
         self.cluster = {ic: [] for ic in self.ics}
-        for r in self.small:   # a small part goes with the IC it shares most nets with, then the nearest one
+        self.owners = t.spec.decouple
+        for r in self.small:   # a small part goes with the IC the spec says it serves, or else the one it shares most nets with, then the nearest one
+            if r in self.owners:
+                if (ic := next((i for i in self.ics if self.owners[r] == i or self.owners[r].rpartition(".")[0] == i), None)):
+                    self.cluster[ic].append(r)
+                continue
             shared = lambda ic: (len((b.nets_of(r) & b.nets_of(ic)) - {big}), -math.dist(b.poses[r][:2], b.poses[ic][:2]))
             if self.ics and shared(ic := max(self.ics, key=shared))[0]:
                 self.cluster[ic].append(r)
@@ -111,10 +117,21 @@ class Search:
         self.box = self.scope.box
         self.under = {side: [(p, *_as_track(p)) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref not in self.refs and _side(p) not in (None, side)]
                       for side in ("F.Cu", "B.Cu")}   # ponytail: block parts on opposite sides are not checked against each other; all start on one side
-        self.pour, self._below = b.zone_nets, {}
+        self.pour, self._below, self._ways = b.zone_nets, {}, {}
         poured = {(n, l) for n, layers, _ in b.pours for l in layers}
         self.fed = {r for ps in [*b.pads.values(), b.loose] for p in ps if p.ref in self.refs and (p.net, _side(p)) in poured for r in [p.ref]}
         self.poured = poured
+        # What a part in the box can touch. Every step looks at all of it, so nothing farther away is kept.
+        x0, y0, x1, y1 = self.box
+        far = 1 + max(map(self.classes.clearance, {*b.pads, *(c.net for c in b.copper)}))
+        def close(pts, half):
+            xs, ys = zip(*pts)
+            return min(xs) - half < x1 + far and max(xs) + half > x0 - far and min(ys) - half < y1 + far and max(ys) + half > y0 - far
+        keep = lambda ps: [p for p in ps if p.ref in self.refs or close([p[3:5]], math.hypot(p.w, p.h) / 2)]
+        self.near = copy.copy(b)
+        self.near.pads = collections.defaultdict(list, {n: ps for n, all_ in b.pads.items() if (ps := keep(all_))})
+        self.near.loose, self.near.copper = keep(b.loose), [c for c in b.copper if close([*c.points, *([c.mid] if c.mid else [])], c.size / 2)]
+        self.fixed = [(p, *_as_track(p)) for ps in [*self.near.pads.values(), self.near.loose] for p in ps if p.ref not in self.refs and (_side(p) or "*.Cu" in p.layers)]
 
     def centre(self, lay, r):
         x, y = self.b.poses[r][:2]
@@ -144,30 +161,37 @@ class Search:
     def _spot(self, lay, r, radius, roomy):
         want, turn = self.centre(lay, r)
         placed = tuple((o, *self.centre(lay, o)) for o in lay if o != r)
-        return _free_spots(self.b, r, want, turn, radius, self.own, self.classes if roomy else self.tight, self.scope, placed=placed, tries=1)
+        return _free_spots(self.near, r, want, turn, radius, self.own, self.classes if roomy else self.tight, self.scope, placed=placed, tries=1)
 
     def cost(self, lay):
         m = moved(self.b, lay)
-        return clean.placement_cost(m, self.refs, self.w) + OPPOSITE_COST * sum(self.below(lay, r) for r in self.refs) + SPOKE_COST * self.starved(m)
+        return clean.placement_cost(m, self.refs, self.w, self.owners) + OPPOSITE_COST * sum(self.below(lay, r) for r in self.refs) + SPOKE_COST * self.starved(m)
 
     def starved(self, m):
         """Spoke ways short of SPOKES, summed over the block's pads on their own net's pour (see SPOKES)."""
-        pads = [p for ps in [*m.pads.values(), m.loose] for p in ps if _side(p) or "*.Cu" in p.layers]
+        mine = [(p, *_as_track(p)) for ps in [*m.pads.values(), m.loose] for p in ps if p.ref in self.refs and (_side(p) or "*.Cu" in p.layers)]
         short = 0
-        for p in pads:
+        for p, *_ in mine:
             if p.ref not in self.fed or (p.net, _side(p)) not in self.poured:
                 continue
-            near = [(q, *_as_track(q)) for q in pads if q.net != p.net and abs(q.x - p.x) < 3 and abs(q.y - p.y) < 3 and (_side(q) in (None, _side(p)))]
-            a, free = math.radians(p.angle), 0
-            for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                ex = (p.w / 2 if u else p.h / 2) + SPOKE_REACH
-                tip = p._replace(x=p.x + (u * math.cos(a) + v * math.sin(a)) * ex, y=p.y + (-u * math.sin(a) + v * math.cos(a)) * ex, w=.3, h=.3, angle=0)
-                free += not any(pad_to_track(tip, c) - half < SPOKE_GAP for q, c, half in near)
-            short += max(0, SPOKES - free)
+            key = p.ref, p.name, p.x, p.y, p.angle
+            if key not in self._ways:   # a step moves one or two parts, so the ways past the pads that never move, and past the part's own, are kept
+                a, tips = math.radians(p.angle), []
+                for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    ex = (p.w / 2 if u else p.h / 2) + SPOKE_REACH
+                    tips.append(p._replace(x=p.x + (u * math.cos(a) + v * math.sin(a)) * ex, y=p.y + (-u * math.sin(a) + v * math.cos(a)) * ex, w=.3, h=.3, angle=0))
+                self._ways[key] = self._clear(p, tips, [*self.fixed, *(k for k in mine if k[0].ref == p.ref)])
+            short += max(0, SPOKES - len(self._clear(p, self._ways[key], (k for k in mine if k[0].ref != p.ref))))
         return short
 
+    @staticmethod
+    def _clear(p, tips, pads):
+        """The spoke ways of pad p that none of these pads blocks."""
+        near = [(c, half) for q, c, half in pads if q.net != p.net and abs(q.x - p.x) < 3 and abs(q.y - p.y) < 3 and _side(q) in (None, _side(p))]
+        return [t for t in tips if not any(pad_to_track(t, c) - half < SPOKE_GAP for c, half in near)]
+
     def terms(self, lay):
-        return {**clean.terms(moved(self.b, lay), self.refs), "opposite": sum(self.below(lay, r) for r in self.refs), "spokes_short": self.starved(moved(self.b, lay))}
+        return {**clean.terms(moved(self.b, lay), self.refs, self.owners), "opposite": sum(self.below(lay, r) for r in self.refs), "spokes_short": self.starved(moved(self.b, lay))}
 
     def _set(self, lay, r, at, turn):
         x, y = self.b.poses[r][:2]
@@ -379,10 +403,10 @@ class Layout:
     def _fix(self, obs):
         """The next reroute of a block net that may close a split pour, or of an open signal net of the block; or None."""
         own = set(self.tools.scope.allowed_nets) - self.start.pour
-        for net, layer in pour_fixes(obs):
-            if net in own and (net, "off " + layer) not in self.tried:
-                self.tried.add((net, "off " + layer))
-                return "reroute_net", {"net": net, "avoid_layer": layer}
+        for key, call in pour_fixes(obs):
+            if key not in self.tried:
+                self.tried.add(key)
+                return call
         for how in ("plain", "with blockers"):
             for r in obs["suspects"]:
                 if r["open"] and r["net"] in own and (r["net"], how) not in self.tried and (how == "plain" or r["blocking_nets"]):
