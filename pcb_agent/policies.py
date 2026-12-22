@@ -32,11 +32,14 @@ def pour_fixes(obs):
 
 
 class Scripted:
-    """Reroute the worst net, one per transaction: with defaults, with vias made expensive, and together with the nets in its way. Open nets get all three first."""
+    """Reroute one net per transaction: open nets first, then the connected net with the most excess (length and vias, as the score counts them) with defaults,
+    then every net with vias made expensive or together with the nets in its way, then the rest with defaults. That one plain reroute comes early because
+    place_layout charges 20 mm a via and the score 7.5, so it leaves long detours: +1V2 on acoustic-power lost 24 points in one go. Tried from five saved
+    boards against vias first: better on four (by 1 to 87), 10 worse on camera."""
     name = "scripted"
 
     def __init__(self, seed=0):
-        self.tried, self.best = set(), None
+        self.tried, self.best, self.again = set(), None, False
 
     def _try(self, row, how):
         if (row["net"], how) in self.tried:
@@ -57,20 +60,16 @@ class Scripted:
     def act(self, obs):
         if obs["results"]:
             return "submit", {}
-        if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
-            shorter = self.best and obs["best"][:-1] == self.best[:-1]
-            unfinished = {r["net"] for r in obs["suspects"] if r["open"]}
-            self.best, self.tried = obs["best"], {t for t in self.tried if shorter and (t[0] in unfinished or t[1] == "rejoin")}
+        if obs["best"] != self.best:   # a better board makes old failures worth retrying: at once if more than the length got better, else after everything new
+            self.again = bool(self.best and obs["best"][:-1] == self.best[:-1])
+            self.best, self.tried = obs["best"], self.tried if self.again else set()
         for key, call in pour_fixes(obs):   # pours first: they count as open
             if key not in self.tried:
                 self.tried.add(key)
                 return call
-        for unfinished, how in [(True, "plain"), (True, "with blockers")]:
-            for row in (r for r in obs["suspects"] if r["open"] == unfinished):
-                if (call := self._try(row, how)):
-                    return call
+        unfinished, done = ([r for r in obs["suspects"] if r["open"] == o] for o in (True, False))
         via_rows = sorted(
-            (r for r in obs["suspects"] if not r["open"] and r.get("vias", 0) > 0),
+            (r for r in done if r.get("vias", 0) > 0),
             key=lambda r: (
                 r.get("pads", 2) > 4,
                 r.get("ideal_mm", 999.0) / max(r.get("vias", 1), 1),
@@ -78,15 +77,17 @@ class Scripted:
                 r["net"],
             ),
         )
-        for row in via_rows:
-            hows = ("few vias", "with blockers few vias") if row.get("pads", 2) > 4 else ("with blockers few vias", "few vias")
-            for how in hows:
-                if (call := self._try(row, how)):
-                    return call
-        for unfinished, how in [(False, "plain"), (False, "with blockers")]:
-            for row in (r for r in obs["suspects"] if r["open"] == unfinished):
-                if (call := self._try(row, how)):
-                    return call
+        todo = [(r, how) for how in ("plain", "with blockers") for r in unfinished]
+        todo += [(r, "plain") for r in sorted(done, key=lambda r: -r.get("excess_mm", 0))[:1]]
+        todo += [(r, how) for r in via_rows for how in (("few vias", "with blockers few vias") if r.get("pads", 2) > 4 else ("with blockers few vias", "few vias"))]
+        todo += [(r, how) for how in ("plain", "with blockers") for r in done]
+        for row, how in todo:
+            if (call := self._try(row, how)):
+                return call
+        if self.again:   # the board got shorter since these failed; open nets and pours need more than that
+            still = {r["net"] for r in unfinished}
+            self.again, self.tried = False, {t for t in self.tried if t[0] in still or t[1] == "rejoin"}
+            return self.act(obs)
         return "escalate", {"reason": "every suspect net has been tried without improvement"}
 
 

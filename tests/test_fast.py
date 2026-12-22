@@ -372,16 +372,23 @@ class Fast(unittest.TestCase):
         row = lambda net, open, vias=0: dict(net=net, open=open, vias=vias, pads=2, ideal_mm=5.0, blocking_nets=["B"])
         obs = dict(results=[], suspects=[row("O", True, 2), row("V", False, 2), row("L", False, 0)], best=(1, 0, 0, 9.))
         p = policies.Scripted()
-        self.assertEqual([p.act(obs) for _ in range(6)], [
+        first = [
             ("reroute_net", {"net": "O"}),
             ("reroute_nets", {"nets": ["O", "B"]}),
-            ("reroute_nets", {"nets": ["V", "B"], "via_cost": 30}),
-            ("reroute_net", {"net": "V", "via_cost": 30}),
             ("reroute_net", {"net": "V"}),
+            ("reroute_nets", {"nets": ["V", "B"], "via_cost": 30}),
+        ]
+        rest = [
+            ("reroute_net", {"net": "V", "via_cost": 30}),
             ("reroute_net", {"net": "L"}),
-        ])
-        self.assertEqual(p.act({**obs, "best": (1, 0, 0, 8.)}), ("reroute_nets", {"nets": ["V", "B"], "via_cost": 30}))   # shorter only: open net is not tried again
-        self.assertEqual(p.act({**obs, "best": (0, 0, 0, 8.)}), ("reroute_net", {"net": "O"}))
+            ("reroute_nets", {"nets": ["V", "B"]}),
+            ("reroute_nets", {"nets": ["L", "B"]}),
+        ]
+        self.assertEqual([p.act(obs) for _ in first], first)
+        shorter = {**obs, "best": (1, 0, 0, 8.)}   # what failed waits until everything else has been tried, and the open net is not tried again
+        self.assertEqual([p.act(shorter) for _ in range(6)], rest + first[2:])
+        self.assertEqual(p.act({**obs, "best": (0, 0, 0, 8.)}), ("reroute_net", {"net": "O"}))   # better in more than length: all of it again, at once
+        self.assertEqual([p.act({**obs, "best": (0, 0, 0, 8.)})[0] for _ in range(8)][-1], "escalate")   # and no second round without a better board
 
     def test_scripted_via_polish_ordering(self):
         """triage includes pads; Scripted polishes short high-via non-rails blockers-first, and shared rails last with few-vias first."""
@@ -392,9 +399,11 @@ class Fast(unittest.TestCase):
             dict(net="LONG", open=False, vias=1, pads=2, ideal_mm=12.0, blocking_nets=["B"]),
             dict(net="SHORT", open=False, vias=2, pads=2, ideal_mm=4.0, blocking_nets=["B"]),
         ]
+        suspects[1]["excess_mm"] = 40   # a detour: its plain reroute comes before all others
         obs = dict(results=[], suspects=suspects, best=(0, 0, 0, 20.0))
         p = policies.Scripted()
-        self.assertEqual([p.act(obs) for _ in range(6)], [
+        self.assertEqual([p.act(obs) for _ in range(7)], [
+            ("reroute_net", {"net": "LONG"}),
             ("reroute_nets", {"nets": ["SHORT", "B"], "via_cost": 30}),
             ("reroute_net", {"net": "SHORT", "via_cost": 30}),
             ("reroute_nets", {"nets": ["LONG", "B"], "via_cost": 30}),
