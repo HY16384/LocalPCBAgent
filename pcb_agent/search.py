@@ -14,12 +14,14 @@ import random
 import time
 
 from . import clean
-from .policies import Scripted
+from .policies import Scripted, pour_fixes
 from .board import Copper, pad_to_track
 from .tools import _free_spots, _shape
 
 GRID, SETTLE_MM, INSET_MM = .25, (3, 8), 1   # a part is put on this grid; a kick that lands a part on another one moves it to the nearest free spot this close
+SWEEP_STEPS = 3000   # anneal steps after each IC turn in Search.sweep
 STEPS, T0, T1, KICK_T = 30000, 20, .2, .1   # anneal steps per round, start and end temperature (mm of cost), and the start temperature after a kick (times T0)
+RESTART = 3   # rounds of kicks without a better board before the next round sweeps afresh
 POLISH_S = 210   # seconds kept at the end for Scripted to polish the best board; rounds run until then (B3's 4 fixed rounds left 48-75% to polish)
 FIX_OPEN, FIX_EDITS = (1, 4), 3   # a layout that adds no errors and leaves this many open gets at most FIX_EDITS reroutes of open signal nets first
 OPPOSITE_MM, OPPOSITE_COST = .8, 5   # mm of search cost for each pad within OPPOSITE_MM of a same-net pad on the other side (a pour pad over another pad is fine: the designer does it)
@@ -90,6 +92,7 @@ def _turn(u, v, turn):   # the way moved() turns a pad about its part
 class Search:
     def __init__(self, t, refs, weights=clean.WEIGHTS):
         self.t, self.refs, self.w, self.own, self.classes = t, list(refs), weights, t.scope.allowed_nets, Roomy(t.classes)
+        self.tight = Roomy(t.classes, 0)   # the full clearance and no channel: at the edit tools' 80% a layout passes here and then fails KiCad's DRC
         gone = {c.span: c for c in t.board.copper if c.net in self.own and not c.locked}
         gone.update({c.span: c for r in refs for c in t.board.local_zone_copper(r)})
         with t._scratch() as s:
@@ -141,7 +144,7 @@ class Search:
     def _spot(self, lay, r, radius, roomy):
         want, turn = self.centre(lay, r)
         placed = tuple((o, *self.centre(lay, o)) for o in lay if o != r)
-        return _free_spots(self.b, r, want, turn, radius, self.own, self.classes if roomy else self.t.classes, self.scope, placed=placed, tries=1)
+        return _free_spots(self.b, r, want, turn, radius, self.own, self.classes if roomy else self.tight, self.scope, placed=placed, tries=1)
 
     def cost(self, lay):
         m = moved(self.b, lay)
@@ -178,16 +181,11 @@ class Search:
         if kind in ("turn_cluster", "shift_cluster"):
             if r not in self.cluster:
                 raise ValueError(f"{r} is not an IC; ICs: {self.ics}")
-            (cx, cy), _ = self.centre(lay, r)
             angle = op.get("angle", 0) if kind == "turn_cluster" else 0
             dx, dy = (op.get("dx", 0), op.get("dy", 0)) if kind == "shift_cluster" else (0, 0)
             if kind == "turn_cluster" and angle % 90 or not all(isinstance(v, (int, float)) and abs(v) <= 10 for v in (dx, dy)):
                 raise ValueError("angle must be 90, 180 or 270; dx and dy at most 10 mm")
-            group = [r, *self.cluster[r]]
-            for m in group:
-                (x, y), turn = self.centre(lay, m)
-                u, v = _turn(x - cx, y - cy, angle)
-                self._set(lay, m, (cx + u + dx, cy + v + dy), turn + angle)
+            group = self._cluster(lay, r, angle, dx, dy)
         elif kind == "swap":
             o = op.get("other")
             if r not in self.small or o not in self.small or o == r:
@@ -206,8 +204,18 @@ class Search:
             raise ValueError(f"unknown op {kind!r}: turn_cluster, shift_cluster, swap or turn")
         return self.settle(lay, group, before if kind in ("turn_cluster", "shift_cluster") else None)
 
+    def _cluster(self, lay, r, angle, dx, dy):
+        """Turn IC r's cluster about the IC by angle and shift it, in place; the parts moved."""
+        (cx, cy), _ = self.centre(lay, r)
+        group = [r, *self.cluster[r]]
+        for m in group:
+            (x, y), turn = self.centre(lay, m)
+            u, v = _turn(x - cx, y - cy, angle)
+            self._set(lay, m, (cx + u + dx, cy + v + dy), turn + angle)
+        return group
+
     def settle(self, lay, refs, before=None):
-        """A kicked part may stand closer than the channel, as parts of the start do, but must pass the edit tools' own check. A part that does
+        """A kicked part may stand closer than the channel, as parts of the start do, but must keep the full clearance. A part that does
         not moves to the nearest spot with a channel, or failing that without one. A cluster's small part that finds none stays where it was
         before the kick (given `before`), say when the turn puts it off the board; the anneal afterwards moves it."""
         for r in refs:
@@ -258,6 +266,23 @@ class Search:
                     best = (c, new)
         return best[1], best[0], i + 1 if steps else 0
 
+    def sweep(self, lay, rng, steps=SWEEP_STEPS, deadline=math.inf):
+        """Each IC in turn at its other three angles, with its cluster, a short cool anneal after each; the cheapest layout kept.
+        All in memory: 1 + 3 x ICs short anneals, a few seconds; only the winner goes on to be routed. An IC turn inside every anneal step
+        instead made camera's layouts 10% dearer than without it."""
+        best, cost, _ = self.anneal(lay, rng, steps, deadline=deadline)
+        for r in self.ics:
+            base = best   # the three angles are each from the same layout, so all four ways get tried
+            for angle in (90, 180, 270):
+                try:
+                    turned = self.apply(base, dict(op="turn_cluster", ref=r, angle=angle))
+                except ValueError:
+                    continue
+                turned, c, _ = self.anneal(turned, rng, steps, T0 * KICK_T, deadline)
+                if c < cost:
+                    best, cost = turned, c
+        return best
+
     def moves(self, lay):
         """place_layout's arguments: every part where the layout puts it."""
         out = []
@@ -304,15 +329,17 @@ class RandomKick:
 
 
 class Layout:
-    """Arms 2-4. Round 0: anneal from the start and route the best layout. Then rounds until POLISH_S before the end, each routed if new:
-    plain search anneals afresh from the start; with a kick source, the kick is applied to the best routed board and annealed cooler.
+    """Arms 2-4. Rounds until POLISH_S before the end, each routed if new: Search.sweep and a cool anneal until a layout beats the start, then a kick
+    on the best routed board and a cool anneal, with another sweep after RESTART rounds without a better board. The kicks are random unless given.
     Every layout is one transaction, tried on the best board. A layout that adds no errors and leaves 1-FIX_OPEN[1] open gets up to FIX_EDITS
     reroutes of its open signal nets before it is judged. Then Scripted polishes the best board until it runs out of ideas or time."""
     limits = dict(max_non_improving=10 ** 6, stall_limit=10 ** 6, transactions=10 ** 6)   # this policy goes back to the best board itself
 
     def __init__(self, seed=0, kick=None, seconds=900, steps=STEPS):
-        self.seed, self.kick, self.seconds, self.steps = seed, kick, seconds, steps
+        self.seed, self.kick, self.seconds, self.steps = seed, kick or RandomKick(seed), seconds, steps
         self.name = f"layout-{kick.name}" if kick else "layout-search"
+        self.first = self.seen = None   # the best score at the start and at the last round
+        self.stall = 0   # kick rounds since the best board changed or the last sweep
         self.tools, self.start, self.round, self.routed, self.polish, self.began = None, None, 0, [], None, None
         self.judge, self.fixes, self.tried = False, 0, set()
         self.stats = getattr(kick, "stats", collections.Counter())
@@ -323,31 +350,39 @@ class Layout:
         return getattr(getattr(self.kick, "m", None), "note", None)
 
     def describe(self):
-        return dict(kick=self.kick.name if self.kick else None, polish_s=POLISH_S, fix=(FIX_OPEN, FIX_EDITS), steps=self.steps, t0=T0, t1=T1, kick_t=KICK_T, weights=clean.WEIGHTS)
+        return dict(kick=self.kick.name, restart=RESTART, polish_s=POLISH_S, fix=(FIX_OPEN, FIX_EDITS), steps=self.steps, t0=T0, t1=T1, kick_t=KICK_T, weights=clean.WEIGHTS)
 
     def _next(self, obs):
         """The next new layout to route, or None when it is time to polish."""
         while time.monotonic() < self.began + self.seconds - POLISH_S:
             k, began, rng = self.round, time.monotonic(), random.Random(f"{self.seed} {self.round}")
             self.round += 1
-            ops = []
-            if k == 0 or not self.kick:
-                s, lay, t0 = self.start, {}, T0
+            if obs["best"] != self.seen:
+                self.first, self.seen, self.stall = self.first or obs["best"], obs["best"], 0
+            fresh = obs["best"] == self.first or self.stall >= RESTART
+            self.stall = 0 if fresh else self.stall + 1
+            # always the best board as the harness has it now: a layout searched on the start board can land on a via routed since, and is refused
+            s, ops, end = Search(self.tools, self.start.refs, self.start.w), [], self.began + self.seconds - POLISH_S
+            if fresh:   # C1: the sweep makes layouts 6-13% cheaper than one hot anneal
+                lay = s.sweep({}, rng, deadline=end)
             else:
-                s, t0 = Search(self.tools, self.start.refs, self.start.w), T0 * KICK_T   # the best board, as the harness has it now
                 ops, lay = self.kick.propose(s, obs, {})
-            lay, cost, steps = s.anneal(lay, rng, self.steps, t0, self.began + self.seconds - POLISH_S)
+            lay, cost, steps = s.anneal(lay, rng, self.steps, T0 * KICK_T, end)
             moves = s.moves(lay)
             new = not any(same(moves, m) for m in self.routed)
-            self.trace.append(dict(round=k, kick=ops, cost=round(cost, 2), terms=s.terms(lay), steps=steps, new=new, s=round(time.monotonic() - began, 1)))
+            self.trace.append(dict(round=k, fresh=fresh, kick=ops, cost=round(cost, 2), terms=s.terms(lay), steps=steps, new=new, s=round(time.monotonic() - began, 1)))
             if new:
                 self.routed.append(moves)
                 return moves
         return None
 
     def _fix(self, obs):
-        """The next reroute of an open signal net of the block, or None."""
+        """The next reroute of a block net that may close a split pour, or of an open signal net of the block; or None."""
         own = set(self.tools.scope.allowed_nets) - self.start.pour
+        for net, layer in pour_fixes(obs):
+            if net in own and (net, "off " + layer) not in self.tried:
+                self.tried.add((net, "off " + layer))
+                return "reroute_net", {"net": net, "avoid_layer": layer}
         for how in ("plain", "with blockers"):
             for r in obs["suspects"]:
                 if r["open"] and r["net"] in own and (r["net"], how) not in self.tried and (how == "plain" or r["blocking_nets"]):

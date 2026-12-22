@@ -1435,6 +1435,61 @@ class Fast(unittest.TestCase):
         self.assertEqual(p.act(obs)[0], "reroute_net")
         self.assertEqual(p.act(dict(obs, score=[1, 2, 0, 0, 9]))[0], "revert")   # a fix that broke DRC stops the fixing
 
+    def test_settle_keeps_the_full_clearance(self):
+        """C1's refusals: a kicked part settled at the edit tools' 80% clearance, and KiCad's DRC then refused the whole layout."""
+        t = Tools(self.src, Spec(Scope(["C1", "C2"], ["SIG"])))
+        s, seen = search.Search(t, ["C1", "C2"]), []
+        with mock.patch.object(search, "_free_spots", lambda b, r, want, turn, radius, own, classes, *a, **k: seen.append(classes) or [want]):
+            s.settle({}, ["C1"])
+        self.assertAlmostEqual(.8 * seen[0].clearance("SIG"), t.classes.clearance("SIG"))
+
+    def test_layout_rounds_sweep_then_kick_the_best_board(self):
+        """C1: every round searches the board as it is now, not the start board. Sweeps until a layout beats the start, then kicks, then a sweep after RESTART stalled rounds."""
+        built, did = [], []
+
+        class Fake:
+            refs, w = [], {}
+            def __init__(self, tools, refs, w):
+                built.append(tools.now)
+            def sweep(self, lay, rng, deadline):
+                did.append("sweep")
+                return lay
+            def anneal(self, lay, *a):
+                return lay, 0, 1
+            def moves(self, lay):
+                return [dict(ref="C1", x=len(did), y=0, angle=0)]
+            def terms(self, lay):
+                return {}
+        p = search.Layout()
+        p.kick = types.SimpleNamespace(propose=lambda s, obs, lay: (did.append("kick") or [], lay))
+        p.began, p.start, p.tools = time.monotonic(), Fake(types.SimpleNamespace(now=None), [], {}), types.SimpleNamespace(now=0)
+        with mock.patch.object(search, "Search", Fake):
+            for i, best in enumerate([9, 9, 5, 5, 5, 5, 5, 4]):
+                p.tools.now = i
+                self.assertTrue(p._next(dict(best=[0, best])))
+        self.assertEqual(did, ["sweep"] * 2 + ["kick"] * 3 + ["sweep"] + ["kick"] * 2)
+        self.assertEqual(built, [None, *range(8)])
+
+    def test_sweep_keeps_the_cheapest_ic_turn(self):
+        """C1: each IC is tried at its other three angles in memory, and the cheapest layout after a short anneal is kept; a turn that cannot be done is skipped."""
+        def apply(lay, op):
+            if op["angle"] == 270:
+                raise ValueError("no room")
+            return {**lay, op["ref"]: lay.get(op["ref"], 0) + op["angle"]}
+        s = types.SimpleNamespace(ics=["U1", "U2"], apply=apply, anneal=lambda lay, rng, steps, t0=None, deadline=None: (lay, abs(lay.get("U1", 0) - 180) + lay.get("U2", 0), steps))
+        self.assertEqual(search.Search.sweep(s, {}, None), {"U1": 180})
+
+    def test_split_pour_reroutes_the_nearest_nets_off_its_layer(self):
+        """C2: a cut-off pour piece gets the nearest nets on its layer rerouted with that layer avoided, nearest first; other layers and far nets are left."""
+        cu = lambda net, layer, *pts: types.SimpleNamespace(net=net, layer=layer, points=pts)
+        b = types.SimpleNamespace(copper=[cu("FAR", "B.Cu", (40, 40)), cu("NEAR", "B.Cu", (22, 9)), cu("NEXT", "B.Cu", (23, 11)), cu("TOP", "F.Cu", (20, 9)), cu("GND", "B.Cu", (20, 9))])
+        obs = dict(pcb="x", nets=["FAR", "NEAR", "NEXT", "TOP"], suspects=[], results=[], best=[0, 1, 0, 0, 9],
+                   problems=["open: the GND pour is split: the piece on B.Cu at x 19.0 to 20.4, y 8.5 to 9.3 is cut off from the rest"])
+        with mock.patch.object(policies, "Board", lambda _: b):
+            self.assertEqual(policies.pour_fixes(obs), [("NEAR", "B.Cu"), ("NEXT", "B.Cu")])
+            p = policies.Scripted()
+            self.assertEqual([p.act(obs) for _ in range(2)], [("reroute_net", {"net": n, "avoid_layer": "B.Cu"}) for n in ("NEAR", "NEXT")])
+
     def test_gemma_kick_refuses_a_repeat(self):
         """B3.5: a kick already tried is sent back with its outcome, and the model asked again."""
         same, other = [dict(op="turn_cluster", ref="U1", angle=180)], [dict(op="swap", ref="C1", other="C2")]

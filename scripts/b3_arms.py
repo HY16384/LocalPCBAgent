@@ -1,6 +1,6 @@
-"""B3: the four arms on the B2 block tasks, the same wall-clock each.
+"""The arms on the B2 block tasks, the same wall-clock each. Since C1 the search arm makes the random arm's kicks itself; B3's random runs still show in the table.
 
-    b3_arms.py run TASK ARM [--seconds 900] [--seed 0]     ARM: rules, search, gemma, random
+    b3_arms.py run TASK ARM [--seconds 900] [--seed 0]     ARM: rules, search, gemma; --runs DIR for another folder
     b3_arms.py table                                       every finished run, with checkpoints every 5 minutes
 Block-net routing (mm + 7.5 per via over the block's own nets) and clean.terms are reported apart from the full score.
 """
@@ -14,9 +14,9 @@ from pcb_agent.evaluate import VIA_COST_MM
 from pcb_agent.loop import Harness, Limits
 from pcb_agent.model import GemmaKick, Model
 from pcb_agent.project import board_file
-from pcb_agent.search import Layout, RandomKick
+from pcb_agent.search import Layout
 from pcb_agent.spec import Spec
-TASKS, RUNS, STEP = ROOT / "runs/b2/tasks", ROOT / "runs/b36/runs", 300
+TASKS, RUNS, STEP = ROOT / "runs/b2/tasks", ROOT / "runs/c1b/runs", 300
 ARMS = ("rules", "search", "gemma", "random")
 
 
@@ -24,8 +24,7 @@ def run(task, arm, seconds, seed, model):
     if arm == "rules":
         policy = policies.Manager(seed, escapes=0)   # its fast pass, with its revert of edits that add errors
     else:
-        kick = {"search": None, "random": RandomKick(seed), "gemma": GemmaKick(Model(model, seed)) if arm == "gemma" else None}[arm]
-        policy = Layout(seed, kick, seconds)
+        policy = Layout(seed, GemmaKick(Model(model, seed)) if arm == "gemma" else None, seconds)
     h = Harness(TASKS / task / "board", RUNS / arm / task, Limits(seconds=seconds, **getattr(policy, "limits", {})), Spec.load(TASKS / task / "spec.json"))
     policy.tools = h.tools
     try:
@@ -60,9 +59,11 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("what", choices=("run", "table"))
     p.add_argument("task", nargs="?")
-    p.add_argument("arm", nargs="?", choices=ARMS)
+    p.add_argument("arm", nargs="?", choices=ARMS[:3])
     p.add_argument("--seconds", type=float, default=900)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--model", default="gemma4:12b-it-qat")
+    p.add_argument("--runs", type=Path, default=RUNS)
     a = p.parse_args()
+    RUNS = a.runs.resolve()
     run(a.task, a.arm, a.seconds, a.seed, a.model) if a.what == "run" else table()

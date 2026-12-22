@@ -1,6 +1,31 @@
 """Policies without a model. act(observation) returns (tool name, arguments)."""
 import collections
+import math
 import random
+import re
+
+from .board import Board
+
+PIECE = re.compile(r"the piece on (\S+) at x (-?[\d.]+) to (-?[\d.]+), y (-?[\d.]+) to (-?[\d.]+) is cut off")
+POUR_NETS, POUR_MM = 4, 5   # nets tried per cut-off pour piece, nearest first, and how far from it
+
+
+def pour_fixes(obs):
+    """(net, layer) to reroute off the layer of a cut-off pour piece, nearest net first: its track is likely what closes the piece off.
+    On interface-near the culprit was the nearest of four nets, about 2 mm away."""
+    pieces = [m.groups() for p in obs.get("problems") or () if (m := PIECE.search(p))]
+    if not pieces:
+        return []
+    b, out = Board(obs["pcb"]), []
+    for layer, *box in pieces:
+        x0, x1, y0, y1 = map(float, box)
+        gap = lambda q: math.hypot(max(x0 - q[0], 0, q[0] - x1), max(y0 - q[1], 0, q[1] - y1))
+        near = {}
+        for c in b.copper:
+            if c.net in obs["nets"] and c.layer == layer:
+                near[c.net] = min(near.get(c.net, POUR_MM), *map(gap, c.points))
+        out += [(n, layer) for n, d in sorted(near.items(), key=lambda kv: kv[1]) if d < POUR_MM][:POUR_NETS]
+    return out
 
 
 class Scripted:
@@ -32,6 +57,10 @@ class Scripted:
         if obs["best"] != self.best:   # a better board makes old failures worth retrying, but open nets only if more than the length got better
             unfinished = {r["net"] for r in obs["suspects"] if r["open"]} if self.best and obs["best"][:-1] == self.best[:-1] else set()
             self.best, self.tried = obs["best"], {t for t in self.tried if t[0] in unfinished}
+        for net, layer in pour_fixes(obs):   # a split pour first: it counts as open
+            if (net, "off " + layer) not in self.tried:
+                self.tried.add((net, "off " + layer))
+                return "reroute_net", {"net": net, "avoid_layer": layer}
         for unfinished, how in [(True, "plain"), (True, "with blockers")]:
             for row in (r for r in obs["suspects"] if r["open"] == unfinished):
                 if (call := self._try(row, how)):
