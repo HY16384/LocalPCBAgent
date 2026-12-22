@@ -16,7 +16,7 @@ from .board import RAIL_PADS, Board, Copper, changed_nets, inside, key as _key, 
 from .evaluate import drc, errors, open_nets
 from .krt import krt, pattern
 from .project import board_file, copy_project
-from .spec import APART_FREE, Classes, Spec, _touch
+from .spec import APART_FREE, Classes, Spec, _touch, clear_of
 
 
 class Rejected(Exception):
@@ -564,7 +564,7 @@ class Tools:
                 x, y = b.poses[ref][:2]
                 if not chosen_turn % 360 and math.dist(s.board.poses[ref][:2], (x, y)) < .05:
                     raise Rejected(f"{ref} is already in the nearest free spot")
-                if any(not self.scope.holds((p.x, p.y)) for ps in s.board.pads.values() for p in ps if p.ref == ref):
+                if not self._stays(s.board, ref):
                     raise Rejected(f"{ref} would leave the box parts must stay in")
                 if sure := _on_tracks(s.board, ref, signal, self.classes):
                     raise Rejected(f"{ref} would sit on existing tracks of {', '.join(sure[:3])}")
@@ -572,6 +572,11 @@ class Tools:
         except Rejected:
             s.write(base)
             return False
+
+    def _stays(self, b, ref):
+        """Whether the part stands where the scope lets it."""
+        pads, yard = _shape(b, ref, b.poses[ref][:2], 0)
+        return all(self.scope.holds((p.x, p.y)) for p in pads) and clear_of(self.scope.keepout, pads, yard)
 
     def _place_seq(self, s, base, moves, signal, refs, one):
         """Place parts one by one, trying candidate spots on failure."""
@@ -595,7 +600,7 @@ class Tools:
                     to = list(s.board.poses[ref][:2])
                     if not chosen_turn % 360 and math.dist(to, (x, y)) < .05:
                         raise Rejected(f"{ref} is already in the nearest free spot")
-                    if any(not self.scope.holds((p.x, p.y)) for ps in s.board.pads.values() for p in ps if p.ref == ref):
+                    if not self._stays(s.board, ref):
                         raise Rejected(f"{ref} would leave the box parts must stay in")
                     if sure := _on_tracks(s.board, ref, signal, self.classes):
                         raise Rejected(f"{ref} would sit on existing tracks of {', '.join(sure[:3])}")
@@ -1094,6 +1099,8 @@ def _free_spots(b, ref, want, angle, radius, own, classes, scope, ignore=(), pla
             continue
         here = [(p._replace(x=p.x + dx, y=p.y + dy), classes.clearance(p.net or "")) for p in pads]
         if beyond(at) != beyond((x, y)) or not all(scope.holds((p.x, p.y)) for p, _ in here):
+            continue
+        if scope.keepout and not clear_of(scope.keepout, [p for p, _ in here], yard and yard._replace(x=yard.x + dx, y=yard.y + dy)):
             continue
         if all(c.net == p.net and c.kind not in ("pad", "edge") or pad_to_track(p, c) >= (gap if c.kind == "edge" else half + .8 * max(gap, mine)) for p, mine in here for c, half, gap in tracks):
             out.append(at)

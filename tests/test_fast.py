@@ -16,7 +16,7 @@ from pcb_agent import evaluate, loop, model, policies, search, tools, view
 from pcb_agent.board import Board, Pad, ideal_length, overlap
 from pcb_agent.krt import pattern
 from pcb_agent.project import Snapshots, copy_project, fingerprint
-from pcb_agent.spec import Apart, Classes, DiffPair, NetWidth, Scope, Spec
+from pcb_agent.spec import Apart, Classes, DiffPair, NetWidth, Scope, Spec, clear_of
 from pcb_agent.tools import Rejected, Tools, _free_spots, _on_tracks, _open_pad, _radial_map, _spot_turn, too_narrow
 
 
@@ -241,6 +241,15 @@ class Fast(unittest.TestCase):
         verdicts = [json.loads(l).get("verdict") for l in (self.dir / "run/log.jsonl").read_text().splitlines() if '"verdict"' in l]
         self.assertEqual(verdicts[:2], ["kept", "reverted_to_best"])
         self.assertEqual((self.dir / "run/work/b.kicad_pcb").read_text(), BOARD)   # the worse edit is gone
+
+    def test_errors_count_from_an_earlier_board(self):
+        """The critic's later rounds start from a routed board: an error it already added must not become part of the baseline."""
+        bad, clean = ({"violations": v, "unconnected_items": []} for v in ([dict(type="clearance", severity="error", items=[])], []))
+        stop = types.SimpleNamespace(name="x", act=lambda obs: ("escalate", {}))
+        for start, added in ((None, 0), (clean, 1)):
+            with mock.patch.object(loop, "drc", lambda *a, **k: bad), mock.patch.object(Tools, "_drc", lambda *_: bad):
+                r = loop.Harness(self.src, self.dir / f"run{added}", spec=Spec(), start_drc=start).run(stop)
+            self.assertEqual((r["start"][0], r["best"][0]), (added, added))
 
     def test_mover_batches_then_falls_back(self):
         """Parts go together in one place_group; after a batch that added errors, one at a time. A target pad never belongs to a part in the batch."""
@@ -1622,12 +1631,15 @@ class Fast(unittest.TestCase):
     def test_keepout_moves_parts_out_and_lets_tracks_through(self):
         """Phase 1: a part that starts in a keepout must leave it first, or place_layout refuses every layout."""
         scope = Scope(["C1"], ["SIG"], [-10, -10, 20, 10], keepout=[[-3, -2, 3, 2]])
-        self.assertEqual([(scope.inside(p), scope.holds(p)) for p in ((0, 0), (0, 5))], [(True, False), (True, True)])
         s = search.Search(Tools(self.src, Spec(scope)), ["C1"])
         self.assertFalse(s.legal({}, ["C1"]))
         lay = s.evict({})
         self.assertTrue(s.legal(lay, ["C1"], roomy=False))
         self.assertEqual(s.evict(lay), lay)
+        scope.keepout = [[-3, 0, 3, .2]]   # no pad centre need be inside: the pads, or the courtyard if there is one, may not overlap
+        s = search.Search(Tools(self.src, Spec(scope)), ["C1"])
+        self.assertEqual([s.legal({"C1": (0, dy, 0)}, ["C1"], roomy=False) for dy in (-.2, -.4)], [False, True])
+        self.assertEqual([clear_of([[2, -1, 3, 1]], [], Pad("C1", "", "", 0, 0, w, 1, 0, ["F.Cu"])) for w in (3.9, 4.1)], [True, False])
         scope.keepout = [[-50, -50, 50, 50]]
         with self.assertRaisesRegex(ValueError, "outside the keepout"):
             search.Search(Tools(self.src, Spec(scope)), ["C1"]).evict({})

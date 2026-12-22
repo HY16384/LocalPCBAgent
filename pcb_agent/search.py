@@ -16,7 +16,7 @@ import time
 
 from . import clean
 from .policies import Scripted, pour_fixes
-from .spec import within
+from .spec import clear_of, within
 from .board import Copper, pad_to_track
 from .tools import _free_spots, _shape
 
@@ -45,7 +45,7 @@ class Inset:
         self.keepout = scope.keepout
 
     def holds(self, pt):
-        return within(self.box, pt) and not any(within(k, pt) for k in self.keepout)
+        return within(self.box, pt)
 
 
 class Roomy:
@@ -263,7 +263,7 @@ class Search:
         lay = dict(lay)
         for r in self.refs:
             at, turn = self.centre(lay, r)
-            if any(within(k, (p.x, p.y)) for k in self.scope.keepout for p in _shape(self.b, r, at, turn)[0]):
+            if not clear_of(self.scope.keepout, *_shape(self.b, r, at, turn)):
                 x0, y0, x1, y1 = self.box
                 spot = next((q for mm in (*SETTLE_MM, math.dist((x0, y0), (x1, y1))) for roomy in (True, False) if (q := self._spot(lay, r, mm, roomy))), None)
                 if not spot:
@@ -376,7 +376,8 @@ class Layout:
     reroutes of its open signal nets before it is judged. Then Scripted polishes the best board until it runs out of ideas or time."""
     limits = dict(max_non_improving=10 ** 6, stall_limit=10 ** 6, transactions=10 ** 6)   # this policy goes back to the best board itself
 
-    def __init__(self, seed=0, kick=None, seconds=900, steps=STEPS):
+    def __init__(self, seed=0, kick=None, seconds=900, steps=STEPS, nudge=()):
+        self.nudge = list(nudge)   # parts to put beside their owner first, one edit each: on a good board that beats laying everything out again
         self.seed, self.kick, self.seconds, self.steps = seed, kick or RandomKick(seed), seconds, steps
         self.name = f"layout-{kick.name}" if kick else "layout-search"
         self.first = self.seen = None   # the best score at the start and at the last round
@@ -451,6 +452,12 @@ class Layout:
             self.fixes = 0
         if obs["score"] != obs["best"]:
             return "revert", {"reason": "back to the best board"}
+        if self.nudge:
+            r, b, pads = self.nudge.pop(0), self.tools.board, collections.defaultdict(list)
+            for p in (p for ps in b.pads.values() for p in ps):
+                pads[p.ref].append(p)
+            _, pin = min(clean.owned(b, pads[r], pads, self.tools.spec.decouple[r]), key=lambda v: math.dist(v[0][3:5], v[1][3:5]))
+            return "place_near", {"ref": r, "pad": f"{pin.ref}.{pin.name}"}
         if not self.polish:
             if moves := self._next(obs):
                 self.judge = True

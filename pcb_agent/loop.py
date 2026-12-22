@@ -27,7 +27,8 @@ class Limits:
 
 
 class Harness:
-    def __init__(self, src, run, limits=None, spec=None):
+    def __init__(self, src, run, limits=None, spec=None, start_drc=None):
+        """`start_drc`: the DRC of the board errors are counted from, when that is not `src` but an earlier one."""
         self.run_dir, self.limits, self.edits = Path(run), limits or Limits(), 0
         if self.run_dir.exists() and any(self.run_dir.iterdir()):
             raise FileExistsError(f"{run} is not empty")
@@ -35,7 +36,7 @@ class Harness:
         self.snaps = Snapshots(self.run_dir / "work", self.run_dir / "snapshots")
         self.tools = Tools(self.run_dir / "work", spec)
         self.rules = fingerprint(self.run_dir / "work", boards=False)
-        self.results, self.history, self.useless, self.start_drc = [], [], {}, None
+        self.results, self.history, self.useless, self.start_drc = [], [], {}, start_drc
 
     def log(self, **record):
         with open(self.run_dir / "log.jsonl", "a") as f:
@@ -83,7 +84,8 @@ class Harness:
         start, lim = time.monotonic(), self.limits
         self.current_score = self.best_score = self.start_score = self.evaluate()
         self.best = self.current = self.snaps.save()
-        best_drc = self.start_drc = self.tools.known
+        best_drc = self.tools.known
+        self.start_drc = self.start_drc or best_drc
         self.log(type="start", policy=policy.name, **(policy.describe() if hasattr(policy, "describe") else {}), krt_commit=krt.commit(), score=self.start_score, snapshot=self.best,
                  errors=dict(errors(self.tools.known)), limits=dataclasses.asdict(lim), spec=dataclasses.asdict(self.tools.spec),
                  constraint_violations=self.broken(), no_width_decision=self.tools.spec.undecided(self.tools.board, self.tools.classes),

@@ -8,7 +8,7 @@ import math
 import re
 from pathlib import Path
 
-from .board import pair_partner, point_to_track, track_length
+from .board import Pad, overlap, pair_partner, point_to_track, track_length
 from .clean import owned
 
 # Without a scope, only these parts may move. Shifting a connector, microphone or mounting hole can
@@ -22,13 +22,19 @@ def within(box, pt):
     return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
 
 
+def clear_of(keepout, pads, yard):
+    """Whether a part stands outside every keepout box: its courtyard, or its pads if it has none."""
+    boxes = [Pad("", "", "", (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0, []) for x0, y0, x1, y1 in keepout]
+    return not any(overlap(p, k) for k in boxes for p in ([yard] if yard else pads))
+
+
 @dataclasses.dataclass
 class Scope:
     allowed_refs: list | None = None
     allowed_nets: list | None = None
     allowed_bbox: list | None = None   # where new copper may go, and parts too unless place_bbox is given
     place_bbox: list | None = None     # where parts may go: a rail that feeds a far IC needs more room for its tracks than the parts do
-    keepout: list = dataclasses.field(default_factory=list)   # boxes where no pad of a movable part may stand, such as a bus corridor; tracks may cross them
+    keepout: list = dataclasses.field(default_factory=list)   # boxes no movable part's courtyard may overlap, such as a bus corridor; tracks may cross them
 
     def check(self, b):
         bad = [r for r in self.allowed_refs or [] if r not in b.poses] + [n for n in self.allowed_nets or [] if n not in b.pads]
@@ -46,9 +52,9 @@ class Scope:
         return not self.allowed_bbox or within(self.allowed_bbox, pt)
 
     def holds(self, pt):
-        """Whether a pad may stand here."""
+        """Whether a pad may stand here, as far as the box goes; see clear_of for the keepouts."""
         box = self.place_bbox or self.allowed_bbox
-        return (not box or within(box, pt)) and not any(within(k, pt) for k in self.keepout)
+        return not box or within(box, pt)
 
     def can_move(self, ref):
         return ref in self.allowed_refs if self.allowed_refs is not None else bool(MOVABLE.fullmatch(ref or ""))

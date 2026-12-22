@@ -4,6 +4,7 @@ without one, only makes the judgment calls: which parts belong to the block, wha
 Neither may see where a part that could move stands now, because on a finished board that is the designer's answer: facts() gives positions
 of fixed parts only. Every request stands alone, with no history.
 """
+import base64
 import collections
 import json
 import math
@@ -264,16 +265,20 @@ class Frontier:
         with open(self.ledger, "a") as out:
             out.write(json.dumps(row) + "\n")
 
-    def ask(self, system, content, schema, **note):
+    def ask(self, system, content, schema, images=(), **note):
+        """The model's answer, checked against `schema`. `images`: PNG files, shown after the text. They go inline, because without tools it can open no file."""
         if (n := self.calls()) >= self.max_calls:
             raise CapReached(f"{n} of {self.max_calls} calls are used")
         self._log(type="call", n=n + 1, model=self.model, effort=self.effort, **note)
         # --json-schema would hand the model a tool and let it take several turns, so the schema goes into the prompt and is checked here
         system += "\n\nReply with one JSON object that fits this schema, and nothing else:\n" + json.dumps(schema)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}   # not the session this may run inside
+        if images:
+            blocks = [dict(type="text", text=content)] + [dict(type="image", source=dict(type="base64", media_type="image/png", data=base64.b64encode(Path(p).read_bytes()).decode())) for p in images]
+            content = json.dumps(dict(type="user", message=dict(role="user", content=blocks))) + "\n"
         with tempfile.TemporaryDirectory() as empty:
             try:
-                p = self.run(["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose",
+                p = self.run(["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose", *(["--input-format", "stream-json"] if images else []),
                               "--model", self.model, "--effort", self.effort, "--system-prompt", system], input=content, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=empty, env=env)
             except subprocess.TimeoutExpired as e:
                 self._log(type="reply", n=n + 1, error="timeout")
