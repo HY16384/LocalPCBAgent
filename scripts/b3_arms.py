@@ -35,7 +35,7 @@ def run(task, arm, seconds, seed, model):
 
 def table():
     five = lambda s: tuple(s)
-    for task in sorted(p.name for p in TASKS.iterdir()):
+    for task in sorted(p.name for p in TASKS.iterdir() if p.is_dir()):
         ref, spec = json.loads((TASKS / task / "reference.json").read_text()), Spec.load(TASKS / task / "spec.json")
         refs = spec.scope.allowed_refs
         print(f"{task}: designer block nets {ref['routing_mm']} mm, score {ref['score']}, terms {ref['terms']}")

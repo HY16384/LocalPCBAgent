@@ -29,7 +29,7 @@ def fast_pass_end(log):
 
 def at(timeline, t):
     return [s for when, s in timeline if when <= t][-1]
-for task in sorted(p.name for p in (ROOT / "runs/m2/tasks").iterdir()):
+for task in sorted(p.name for p in (ROOT / "runs/m2/tasks").iterdir() if p.is_dir()):
     ref, rows = json.loads((ROOT / "runs/m2/tasks" / task / "reference.json").read_text()), []
     for label in sys.argv[1:] or sorted(p.name for p in runs.iterdir() if p.is_dir()):
         f = runs / label / task / "log.jsonl"

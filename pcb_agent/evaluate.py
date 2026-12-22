@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -12,7 +13,7 @@ from . import clean
 from .board import Board, ideal_length, kids, sexpr, top_blocks, val
 from .project import copy_project
 
-CLI = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+CLI = shutil.which("kicad-cli") or "kicad-cli"
 VIA_COST_MM = 7.5
 MAX_OPEN = 40   # an unrouted board would fill a model's whole context
 
