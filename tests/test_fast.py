@@ -82,6 +82,44 @@ class Fast(unittest.TestCase):
         args = list(seen[0])
         self.assertEqual(args[args.index("--keep-away") + 1:args.index("--keep-away") + 4], ["SIG:X(1):1", "--keep-away-free", 1.5])
 
+    def test_neck_is_sent_to_krt(self):
+        """A rule with a neck asks for the full width as a power width, so KRT can neck at pads; without a neck only the track width goes."""
+        seen = []
+
+        def fake_run(self_, s, script, *args):
+            rules = json.loads(s.pcb.with_suffix(".kicad_pro").read_text())
+            seen.append((args[:args.index("--json-out")], rules["board"]["design_settings"]["rules"]["min_track_width"], rules.get("kicad_routing_tools")))
+
+        def ask(neck, most):
+            seen.clear()
+            t = Tools(self.src, Spec(net_width=[NetWidth(["SIG"], .3, neck, most)]))
+            before = t.pcb.with_suffix(".kicad_pro").read_text()
+            with mock.patch.object(Tools, "_run", fake_run), t._scratch() as s:
+                t._route(s, ["SIG"])
+                self.assertEqual(s.pcb.with_suffix(".kicad_pro").read_text(), before)   # the record lasts one call
+            return seen[0]
+        args, least, roles = ask(.2, 2)
+        self.assertEqual(args[2:], ("--power-nets", "SIG", "--power-nets-widths", .3, "--track-width", .2, "--neckdown-length", 1.5, "--neckdown-taper-length", .5))
+        self.assertEqual(least, .2)
+        self.assertEqual(set(roles["power_roles"]), {p.ref for p in Tools(self.src).board.pads["SIG"]})   # no branch of the net is thinned
+        self.assertEqual((ask(.2, .3)[0][9], seen[0][0][11]), (0, .3))   # the taper alone fills a very short neck
+        self.assertEqual(ask(.3, 2)[0][2:], ("--track-width", .3))
+        self.assertIsNone(seen[0][2])
+
+        def mid_track(self_, s, script, *args):   # this router necks where no pad is
+            sizes.append(args[args.index("--track-width") + 1])
+            if "--power-nets" in args:
+                s.write(s.board.text[:-1] + track("SIG", 30, 3, 30, 4) + ")")
+        sizes, t = [], Tools(self.src, Spec(net_width=[NetWidth(["SIG"], .3, .2, 2)]))
+        with mock.patch.object(Tools, "_run", mid_track), t._scratch() as s:
+            text = s.board.text
+            t._route(s, ["SIG"])
+            self.assertEqual((sizes, s.board.text), ([.2, .3], text))   # thrown away and routed without necks
+
+    def test_worse_counts_then_sums(self):
+        one, longer, two = [(1., "")], [(2., "")], [(.4, ""), (.4, "")]
+        self.assertEqual([tools._worse(*p) for p in ((longer, one), (one, longer), (one, one), (two, longer), ([], one))], [True, False, False, True, False])
+
     def test_spec_file_with_milestone3_fields(self):
         d = dict(version=1, route_first=["X(1)"], macro_hints=[dict(ref="C1", near="C2.1", side="W")],
                  hard_constraints=dict(apart=[dict(a="SIG", b="X(1)", mm=1.0)]))

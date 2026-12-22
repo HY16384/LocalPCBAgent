@@ -34,6 +34,7 @@ TRIES = 3   # free-looking spots to try before giving up
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
 TAP_MM = 3   # how far a zone pad's own track may reach for copper of its net
+NECK_TAPER_MM = .5   # KRT's step from neck to full width; the width rule counts it as part of the neck
 AVOID_COST = 10   # layer cost multiplier behind avoid_layer
 MOVE_VIA_COST = 20   # default via cost (mm of track) when routing after placement moves
 RAILS_LAST = True   # route shared rails after the other nets, not first: better in both group replays on interface-near, the same in four others
@@ -823,10 +824,24 @@ class Tools:
                 if away := [r for r in self.spec.apart if set(r.nets) & set(group)]:   # KRT holds both sides apart while either routes
                     ka = lambda n: re.sub(r"[:,;\s]", "?", pattern(n))   # characters its rule syntax reserves
                     extra += ("--keep-away", *(f"{ka(r.a)}:{ka(r.b)}:{r.mm}" for r in away), "--keep-away-free", APART_FREE)
-                with _min_width(s.pcb, self._neck(group[0])):
-                    self._run(s, script, "--nets", *map(pattern, group), *options, *extra, *(["--track-width", w] if w else []),
-                              *(["--diff-pair-gap", rule.gap_mm, "--diff-pair-intra-match", "--length-match-tolerance", rule.max_skew_mm] if rule else []),
-                              "--json-out", report)
+                sizes, rules = [(["--track-width", w] if w else [], ())], [self.spec.rule(n) for n in group]
+                if not paired and rules[0] and rules[0].neck_width_mm < w:   # every net of a group has the same widths
+                    # KRT necks at a pad only from a --power-nets width down to --track-width: at 0.3 mm alone it never reached U3.2 on camera-block.
+                    names, most = [pattern(n) for n in group], min(r.max_neck_mm for r in rules)
+                    taper = min(NECK_TAPER_MM, most)
+                    sizes.insert(0, (["--power-nets", *names, "--power-nets-widths", *[w] * len(names), "--track-width", rules[0].neck_width_mm,
+                                      "--neckdown-length", most - taper, "--neckdown-taper-length", taper],
+                                     {p.ref for n in group for p in s.board.pads[n]}))
+                before = s.board
+                for size, carry in sizes:
+                    with _min_width(s.pcb, self._neck(group[0]), carry):
+                        self._run(s, script, "--nets", *map(pattern, group), *options, *extra, *size,
+                                  *(["--diff-pair-gap", rule.gap_mm, "--diff-pair-intra-match", "--length-match-tolerance", rule.max_skew_mm] if rule else []),
+                                  "--json-out", report)
+                    if not carry or not any(_worse(r.violations(s.board, n), r.violations(before, n)) for n, r in zip(group, rules)):
+                        break
+                    s.write(before.text)   # KRT may also neck in mid-track, which the rule refuses: one open pin is better than losing the whole edit
+                    report.unlink(missing_ok=True)
                 r = json.loads(report.read_text()) if report.exists() else {}
                 self._last_incomplete.update(r.get("failed_single") or ())
                 self._last_incomplete.update(r.get("open_single") or ())
@@ -922,13 +937,13 @@ class Tools:
         for r in self.spec.apart:   # a hard rule: no edit may bring the two nets closer than they were below the limit
             if set(r.nets) & changed_nets(a, b):
                 old, now = r.violations(a), r.violations(b)
-                if (len(now), round(sum(v[0] for v in now), 2)) > (len(old), round(sum(v[0] for v in old), 2)):
+                if _worse(now, old):
                     raise Rejected(now[0][1])
         for n in sorted(changed_nets(a, b)):
             if self.spec.rule(n) or self.spec.pair(n):
                 own = lambda board: [v for r in (self.spec.rule(n), self.spec.pair(n)) if r for v in r.violations(board, n)]   # apart was checked above
                 old, now = own(a), own(b)
-                if (len(now), round(sum(v[0] for v in now), 2)) > (len(old), round(sum(v[0] for v in old), 2)):
+                if _worse(now, old):
                     raise Rejected("; ".join(v[1] for v in now[:3]))
             elif n in a.zone_nets or n in self.spec.no_width_rule:   # the Manager said its width doesn't matter, so KiCad's minimum is enough
                 continue
@@ -1103,8 +1118,9 @@ def _grouped(items, key):
 
 
 @contextlib.contextmanager
-def _min_width(pcb, width):
-    """Raise the minimum track width in a scratch project for one routing call, so KRT stops necking at the rule's limit."""
+def _min_width(pcb, width, carry=()):
+    """Raise the minimum track width in a scratch project for one routing call, so KRT stops necking at the rule's limit.
+    The parts in `carry` are recorded as carrying current: KRT draws a power net's whole branch to a pull-up at --track-width, and our rule has no such exception."""
     pro = Path(pcb).with_suffix(".kicad_pro")
     if not width:
         yield
@@ -1112,11 +1128,19 @@ def _min_width(pcb, width):
     old = pro.read_text()
     data = json.loads(old)
     data.setdefault("board", {}).setdefault("design_settings", {}).setdefault("rules", {})["min_track_width"] = width
+    if carry:
+        data.setdefault("kicad_routing_tools", {})["power_roles"] = {ref: {"role": "pass_through"} for ref in sorted(carry)}
     pro.write_text(json.dumps(data))
     try:
         yield
     finally:
         pro.write_text(old)
+
+
+def _worse(now, old):
+    """Rule violations [(size, text)]: more of them, or as many but larger in all."""
+    total = lambda v: (len(v), round(sum(x[0] for x in v), 2))
+    return total(now) > total(old)
 
 
 def too_narrow(old, new):
