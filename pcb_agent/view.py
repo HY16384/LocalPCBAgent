@@ -1,6 +1,7 @@
 """See what a run did: the board before and after every step, in a browser. It only reads, and follows a run that is still going.
 
     python -m pcb_agent.view            then open http://127.0.0.1:8765
+    python -m pcb_agent.view --host NAME    also answer to NAME, such as a tailnet name behind `tailscale serve`
 """
 import argparse
 import functools
@@ -172,10 +173,12 @@ def answer(path, q):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    hosts = {"127.0.0.1", "localhost"}
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         kind, code = "application/json", 200
-        if self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):   # another web page must not read the boards
+        if self.headers.get("Host", "").split(":")[0] not in self.hosts:   # another web page must not read the boards
             return self.send_error(403)
         try:
             if url.path == "/":
@@ -199,7 +202,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", action="append", default=[], help="another name browsers may use to reach this server")
     a = p.parse_args()
+    Handler.hosts = Handler.hosts | set(a.host)
     print(f"open http://127.0.0.1:{a.port}", flush=True)
     http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 

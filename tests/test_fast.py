@@ -1,5 +1,6 @@
 """Checks that need neither KiCad nor the router.  python -m unittest discover tests"""
 import collections
+import http.client
 import http.server
 import json
 import re
@@ -786,6 +787,18 @@ class Fast(unittest.TestCase):
         self.assertEqual(view.say({**edit, "result": {"ok": False, "reason": "no room"}})["state"], "refused")
         for run, snap in (("../..", "0001"), ("nope", "0001")):
             self.assertRaises(KeyError, view.folder, run, snap)
+
+    def test_viewer_answers_only_to_allowed_names(self):
+        with mock.patch.object(view.Handler, "hosts", view.Handler.hosts | {"box.example.ts.net"}):
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), view.Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            self.addCleanup(server.server_close)
+            self.addCleanup(server.shutdown)
+            for host, code in (("box.example.ts.net:8443", 200), ("evil.example.com", 403)):
+                c = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=10)
+                c.request("GET", "/", headers={"Host": host})
+                self.assertEqual(c.getresponse().status, code, host)
+                c.close()
 
     def test_useless_edit_is_remembered_among_others(self):
         empty, calls = {"violations": [], "unconnected_items": []}, []
