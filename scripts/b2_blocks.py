@@ -2,7 +2,9 @@
 
 The start is a scattered placement, routed once with default settings: connections may be open, but it adds no rule errors. The fixed parts, and all copper of nets outside the block, stay.
 Every spec sets "cleanliness". reference.json holds the designer's score terms for the report only: a yardstick, not a goal.
-A block only becomes a task if the router can finish the designer's own placement.    b2_blocks.py [TASK...]
+A block only becomes a task if the router can finish the designer's own placement: `check` rips up the block's nets there and routes them again.
+    b2_blocks.py [TASK...]          build the development tasks, or the named ones; held-out tasks go to runs/c4/tasks
+    b2_blocks.py check TASK...
 """
 import json, math, random, shutil, sys, time
 from pathlib import Path
@@ -12,7 +14,7 @@ from m2_tasks import cost, route
 from m2_vision import Place
 from pcb_agent import clean
 from pcb_agent.board import Board, outline
-from pcb_agent.evaluate import drc, errors, open_nets, score
+from pcb_agent.evaluate import drc, errors, open_nets, problems, score
 from pcb_agent.project import board_file, copy_project
 from pcb_agent.spec import NetWidth, Scope, Spec
 from pcb_agent.tools import Rejected, SNAP_MM, Tools, _free_spots
@@ -28,6 +30,32 @@ BLOCKS = {   # name: (board, ICs, small parts, width rules, goal)
     "camera-block": ("vl53l9cx", ["U2", "U3", "Y1"], ["C1", "C2", "C3", "C4", "C5", "C9", "C10", "R1", "R2", "R3", "R4", "R5", "R6", "R7"],   # the sensor U1 stays
                      [width(["+1V8", "+1V2"], .2, .2, 3)], "Place and route the regulator U2, the level shifter U3 and the oscillator Y1 with their resistors and capacitors: short direct traces, few vias, tidy rows."),
 }
+
+# Held out (C4): boards never tuned on. The engine was frozen at e825b70 before these were cut.
+# Failed `check`, so not used: the RP2350's flash U3 (+3V3 open), the hat's camera regulator U303 with Y301 (hole clearance) and its USB-C controller
+# U1 with Q1 (I2C across the whole board stays open). hdmi-adapter has no part to move, and most copper of power is locked.
+HELD = {
+    "acoustic-power": ("acoustic-array", ["U2", "U3", "U4"], ["L201", "C201", "C202", "C206", "C207", "C208", "C210", "C211", "R201", "R202", "R203", "R204"],
+                       [width(["+1V2", "+3V3"], .2, .127, 4), width(["PI_5V"], .3, .2, 3)], "Place and route the converter U2 and the regulators U3 and U4 with their inductor, capacitors and resistors: short direct traces, few vias, tidy rows."),
+    "hat-buck": ("hat", ["U302"], ["L302", "C304", "C305", "C306", "R304", "R305", "R306"],
+                 [width(["LEP_1V2"], .4, .2, 3), width(["Net-(U302-SW)"], .5, .3, 2)], "Place and route the 1.2 V converter U302 with its inductor, capacitors and divider: short direct traces, few vias, tidy rows."),
+    "rp2350-clock": ("RP2350_80QFN_minimal", ["Y1"], ["C3", "C4", "R2"],
+                     [], "Place and route the crystal Y1 with its load capacitors and series resistor: short direct traces, few vias, tidy rows."),
+}
+# The same start with allowed_bbox grown by this many mm on each side. Made after the first C4 run: there KRT took +1V2, which also feeds the FPGA,
+# 3.5 mm outside acoustic-power's box, and all 4 of search's layouts were refused for it.
+WIDER = {"acoustic-power-wide": ("acoustic-power", 5)}
+
+
+def widen(name):
+    base, mm = WIDER[name]
+    out = ROOT / "runs/c4/tasks" / name
+    shutil.rmtree(out, ignore_errors=True)
+    shutil.copytree(out.with_name(base), out)
+    spec = json.loads((out / "spec.json").read_text())
+    spec["scope"]["allowed_bbox"] = [round(v + d * mm, 1) for v, d in zip(spec["scope"]["allowed_bbox"], (-1, -1, 1, 1))]
+    (out / "spec.json").write_text(json.dumps(spec, indent=1))
+    print(f"{name}: {base} with allowed_bbox {spec['scope']['allowed_bbox']}")
 
 
 def scatter(t, at, ics, small, rng):
@@ -60,9 +88,10 @@ def to_edge(b, bbox, near=4):
     return [e if 0 < (v - e) * (1 if i < 2 else -1) <= near else v for i, (v, e) in enumerate(zip(bbox, edge))]
 
 
-def build(name):
-    board, ics, small, rules, goal = BLOCKS[name]
-    src, out, refs = ROOT / "runs/m0/src" / board, OUT / name, [*ics, *small]
+def setup(name, out):
+    """The designer's board in out/board with the block's own nets ripped up, spec.json and reference.json beside it."""
+    board, ics, small, rules, goal = {**BLOCKS, **HELD}[name]
+    src, refs = ROOT / ("runs/heldout" if name in HELD else "runs/m0/src") / board, [*ics, *small]
     shutil.rmtree(out, ignore_errors=True)
     human, d0 = Board(board_file(src)), drc(board_file(src))
     nets = sorted({n for r in refs for n in human.nets_of(r) if len(human.pads[n]) > 1} - human.zone_nets)
@@ -78,6 +107,25 @@ def build(name):
     t = Tools(out / "board", s)
     t.known = d0   # errors the designer's board already has are not held against a move
     t.call("rip_up_nets", {"nets": nets})
+    return ics, small, refs, nets, bbox, human, d0, pcb, s, t
+
+
+def check(name):
+    out = ROOT / "runs/c4/check" / name
+    *_, refs, nets, _, human, d0, pcb, s, t = setup(name, out)
+    began = time.monotonic()
+    try:
+        route(t, nets)
+    except Rejected as e:
+        print(f"{name}: refused {e}", flush=True)
+    d = drc(pcb)
+    print(f"{name}: {len(refs)} parts, {len(nets)} nets, {time.monotonic() - began:.0f} s\n   KRT      {score(t.board, d, s, d0)}, block {cost(t.board, nets):.0f} mm\n"
+          f"   designer {score(human, d0, s)}, block {cost(human, nets):.0f} mm\n   " + "\n   ".join(problems(d, d0)), flush=True)
+
+
+def build(name):
+    out = (ROOT / "runs/c4/tasks" if name in HELD else OUT) / name
+    ics, small, refs, nets, bbox, human, d0, pcb, s, t = setup(name, out)
     bare = pcb.read_text()
     with t._scratch() as lifted:
         lifted.write(t.board.without({c.span: c for r in refs for c in t.board.local_zone_copper(r)}.values()))
@@ -106,5 +154,6 @@ def build(name):
 
 
 if __name__ == "__main__":
-    for task in sys.argv[1:] or BLOCKS:
-        build(task)
+    checking = sys.argv[1:2] == ["check"]
+    for task in sys.argv[1 + checking:] or BLOCKS:
+        (check if checking else widen if task in WIDER else build)(task)

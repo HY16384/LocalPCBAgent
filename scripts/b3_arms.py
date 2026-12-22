@@ -1,6 +1,6 @@
 """The arms on the B2 block tasks, the same wall-clock each. Since C1 the search arm makes the random arm's kicks itself; B3's random runs still show in the table.
 
-    b3_arms.py run TASK ARM [--seconds 900] [--seed 0]     ARM: rules, search, gemma; --runs DIR for another folder
+    b3_arms.py run TASK ARM [--seconds 900] [--seed 0]     ARM: rules, search, gemma; --runs DIR and --tasks DIR for other folders
     b3_arms.py table                                       every finished run, with checkpoints every 5 minutes
 Block-net routing (mm + 7.5 per via over the block's own nets) and clean.terms are reported apart from the full score.
 """
@@ -64,6 +64,7 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--model", default="gemma4:12b-it-qat")
     p.add_argument("--runs", type=Path, default=RUNS)
+    p.add_argument("--tasks", type=Path, default=TASKS)
     a = p.parse_args()
-    RUNS = a.runs.resolve()
+    RUNS, TASKS = a.runs.resolve(), a.tasks.resolve()
     run(a.task, a.arm, a.seconds, a.seed, a.model) if a.what == "run" else table()
