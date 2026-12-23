@@ -3,6 +3,8 @@ import collections
 import http.client
 import http.server
 import json
+import math
+import random
 import re
 import tempfile
 import threading
@@ -630,6 +632,131 @@ class Fast(unittest.TestCase):
                 self.assertLess(new[1].points[0][0], -1.5)
             if not want:
                 self.assertEqual(new, [])
+
+    def test_taps_share_a_drc(self):
+        """Three open pour pads: one DRC if all first choices hold; if one stays open only it, and a tap that ends on it, is done again; after a new error all are."""
+        pour, u = '(zone (net "GND") (layer "B.Cu") (polygon (pts (xy -5 -5) (xy 25 -5) (xy 25 5) (xy -5 5))))', [("GND", "1", r) for r in ("U1", "U2", "U3")]
+        layers = '(layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))'
+        (self.src / "b.kicad_pcb").write_text("(kicad_pcb " + "\n".join([layers, *(part(r, x, "GND", f"S{x}") for r, x in (("U1", 0), ("U2", 10), ("U3", 20))), pour]) + ")")
+        t = Tools(self.src)
+
+        def run(judge, pads=u):
+            """The taps' ends per pad, the pads left open, and how many DRCs it took. `judge`: (pads open, errors) of a board with these taps on it."""
+            seen = []
+
+            def drc(at):
+                seen.append(ends(at.board))
+                open_, bad = judge(seen[-1], len(seen))
+                return dict(unconnected_items=[dict(items=[dict(description=f"Pad 1 [GND] of {r} on F.Cu")]) for r in open_], violations=[dict(type=k, severity="error", items=[]) for k in bad])
+            with t._scratch() as s, mock.patch.object(t, "_drc", drc):
+                left = t._tap_all(s, pads)
+                return ends(s.board), left, len(seen), s.board
+        name = {-1: "U1", 9: "U2", 19: "U3"}
+        ends = lambda b: {name[c.points[0][0]]: c.points[1] for c in b.copper if c.kind != "via"}
+        untapped = lambda has: [r for r in name.values() if r not in has]
+        one_by_one, left, drcs, board = {}, [], 0, None
+        with t._scratch() as s, mock.patch.object(t, "_drc", lambda at: dict(unconnected_items=[], violations=[])):
+            for p in u:
+                self.assertTrue(t._tap(s, *p))
+            one_by_one, copper = ends(s.board), s.board.counts()
+        good = run(lambda has, n: (untapped(has), ["starved_thermal"]))   # thermals are not reconnected yet, so they do not count
+        self.assertEqual((good[0], good[1], good[2], good[3].counts()), (one_by_one, [], 1, copper))   # the very copper _tap draws, for one DRC instead of three
+
+        first = one_by_one["U2"]
+        got = run(lambda has, n: (["U2"] if has.get("U2") == first else untapped(has), []))   # U2's first via lands in a gap of the fill
+        self.assertEqual((got[1], got[2], [r for r in name.values() if got[0][r] != one_by_one[r]]), ([], 3, ["U2"]))   # the batch, U2's first choice again, its second
+        got = run(lambda has, n: (["U2"], []))
+        self.assertEqual((got[0], got[1]), ({r: one_by_one[r] for r in ("U1", "U3")}, [u[1]]))   # it cannot be joined: the others keep theirs
+
+        got = run(lambda has, n: (untapped(has), ["clearance"] if len(has) == 3 and n == 1 else []))   # an error may belong to any of them
+        self.assertEqual((got[0], got[1], got[2]), (one_by_one, [], 4))
+        got = run(lambda has, n: ([], ["clearance"]))
+        self.assertEqual((got[0], got[1]), ({}, u))   # nothing stays that broke a rule
+        self.assertEqual(run(lambda has, n: ([], []), u[:1])[2], 1)   # a single pad goes straight to _tap
+
+    def test_batched_taps_see_each_other(self):
+        """A tap planned earlier in the batch is copper to the next: another net keeps clear of it, the same net may end on it, and then goes when it goes."""
+        near = lambda ref, at, net: f'(footprint "x" (layer "F.Cu") (at {at}) (property "Reference" "{ref}") (pad "1" smd rect (at 0 0) (size .4 .4) (layers "F.Cu") (net "{net}")))'
+        pours = "".join(f'(zone (net "{n}") (layer "B.Cu") (polygon (pts (xy -9 -9) (xy 9 -9) (xy 9 9) (xy -9 9))))' for n in ("GND", "VCC"))
+        (self.src / "b.kicad_pro").write_text('{"net_settings": {"classes": [{"name": "Default", "clearance": 0.2, "track_width": 0.2}]}}')
+        for net in ("VCC", "GND"):
+            (self.src / "b.kicad_pcb").write_text('(kicad_pcb (layers\n  (0 "F.Cu" signal)\n  (2 "B.Cu" signal))\n' + near("C1", "0 0", "GND") + near("C2", "0.8 0.75", net) + pours + ")")
+            t = Tools(self.src)
+            pads, drcs = [("GND", "1", "C1"), (net, "1", "C2")], []
+            with t._scratch() as s, mock.patch.object(t, "_drc", lambda at: drcs.append(1) or dict(violations=[], unconnected_items=[dict(items=[dict(description="Pad 1 [GND] of C1 on F.Cu")])])):
+                planned = t._taps(s.board, *pads[1])
+                alone, left = next(planned), t._tap_all(s, pads)
+                tap = [c for c in s.board.copper if c.net == net]
+            if net == "VCC":
+                self.assertEqual((left, len(drcs)), ([pads[0]], 3))   # the batch, then C1's two choices
+                self.assertNotEqual(tap[0].points, alone[0].points)    # its own first choice would have touched C1's tap
+            else:
+                self.assertEqual(left, [pads[0]])
+                self.assertEqual([c.points for c in tap], [c.points for c in alone])   # done again without C1's via, it got its own
+                self.assertEqual(len(drcs), 4)
+
+    def same_as_reference(self, t, n, seed):
+        """n random moves, turns, swaps and jumps: Search answers what _free_spots and a full recount of the moved board answer. How many were legal, by roomy."""
+        s, rng, lay, home, legal = search.Search(t, t.scope.allowed_refs), random.Random(seed), {}, {}, collections.Counter()
+        x0, y0, x1, y1 = s.box
+        for i in range(n):
+            (r, other), k = rng.sample(s.refs, 2), rng.random()
+            lay, (at, turn), (to, tilt), moved = dict(lay), s.centre(lay, r), s.centre(lay, other), [r]
+            if k < .5:
+                s._set(lay, r, (at[0] + rng.gauss(0, 1), at[1] + rng.gauss(0, 1)), turn)
+            elif k < .65:   # also a little past the edge of the box
+                s._set(lay, r, (rng.uniform(x0 - 2, x1 + 2), rng.uniform(y0 - 2, y1 + 2)), turn)
+            elif k < .8:
+                s._set(lay, r, at, turn + rng.choice((90, 180, 270, 30)))
+            elif k < .95:
+                s._set(lay, r, to, turn)
+                s._set(lay, other, at, tilt)
+                moved.append(other)
+            else:
+                lay = {}
+            for roomy in (True, False):
+                spot = lambda q: bool(s._spot(lay, q, 0, roomy))   # _free_spots at radius 0
+                self.assertEqual(s.legal(lay, moved, roomy), all(map(spot, moved)), (i, lay, moved, roomy))
+                legal[roomy] += s.legal(lay, moved, roomy)
+            m = search.moved(s.b, lay)
+            whole = (evaluate.clean.placement_cost(m, s.refs, s.w, s.owners) + search.OPPOSITE_COST * sum(s.below(lay, q) for q in s.refs) + search.SPOKE_COST * s.starved(m))
+            self.assertAlmostEqual(s.cost(lay), whole, delta=1e-9, msg=f"{i} {lay}")
+            home = lay if s.legal(lay, moved) else home
+            lay = lay if rng.random() < .3 else home   # most steps of an anneal go back
+        return legal
+
+    def test_search_matches_the_full_check(self):
+        """legal() and cost() only look at what moved. Everything they know of: crossings, rows, supply pins, pours, the other side, keepouts, edges, courtyards,
+        a net with two pads that stay (J4), and a clearance beyond the millimetre _free_spots looks (X)."""
+        yard = lambda text, w, h: text[:-1] + f' (fp_rect (start {-w} {-h}) (end {w} {h}) (layer "F.CrtYd")))'
+        chip = '(footprint "x" (layer "F.Cu") (at 10 4) (property "Reference" "U1") ' + " ".join(
+            f'(pad "{i}" smd rect (at {x} {y}) (size .8 .4) (layers "F.Cu") (net "{n}"))' for i, (x, y, n) in enumerate(((-2, -1, "A"), (-2, 0, "B"), (-2, 1, "GND"), (2, -1, "VCC"), (2, 0, "C"), (2, 1, "GND")), 1)) + ")"
+        under = '(footprint "x" (layer "B.Cu") (at 6 1) (property "Reference" "J2") (pad "1" smd rect (at 0 0) (size 2 1) (layers "B.Cu") (net "A")))'
+        rail = "".join(part(f"C{k}", 60 + 5 * k, "VCC", "GND") for k in range(20, 24))
+        plane = lambda n, l: f'(zone (net "{n}") (layer "{l}") (polygon (pts (xy -5 -10) (xy 40 -10) (xy 40 20) (xy -5 20))))'
+        edge = "".join(f'(gr_line (start {a}) (end {b}) (layer "Edge.Cuts"))' for a, b in (("-4.2 -6.2", "32 -6.2"), ("32 -6.2", "32 18"), ("32 18", "-4.2 18"), ("-4.2 18", "-4.2 -6.2")))
+        (self.src / "b.kicad_pcb").write_text('(kicad_pcb (layers (0 "F.Cu" signal) (2 "B.Cu" signal))\n' + "\n".join([
+            yard(chip, 3, 2), *(yard(part(r, x, a, b), 1.6, .6) for r, x, a, b in (("C1", 0, "VCC", "GND"), ("R1", 5, "A", "B"), ("R2", 16, "C", "A"), ("C2", 21, "VCC", "GND"), ("R9", 26, "B", "E"))),
+            part("J1", 30, "D", "D"), part("J3", 12, "D", "E").replace("(at 12 0)", "(at 12 10)"), part("J4", 20, "C", "C").replace("(at 20 0)", "(at 20 8)"),
+            under, rail, track("X", 3, 6, 3, 9), plane("GND", "F.Cu"), plane("VCC", "B.Cu"), edge]) + ")")
+        (self.src / "b.kicad_pro").write_text('{"net_settings": {"classes": [{"name": "Default", "clearance": 0.15}, {"name": "Wide", "clearance": 1.8}], "netclass_assignments": {"X": ["Wide"]}}}')
+        for keepout, owners in (([], {}), ([[8, 8, 12, 11]], {"C1": "U1.4", "C2": "U1"})):
+            t = Tools(self.src, Spec(Scope(["U1", "C1", "R1", "R2", "C2"], ["A", "B", "C"], place_bbox=[-5, -7, 28, 16], keepout=keepout), decouple=owners))
+            legal = self.same_as_reference(t, 400, len(keepout))
+            self.assertTrue(40 < legal[True] < legal[False] < 360, legal)   # both answers, and spots only the tighter check allows
+
+    def test_search_matches_the_full_check_on_task_boards(self):
+        """The same on the boards the engine works on; they are kept out of git, so elsewhere this is skipped."""
+        tasks = Path(__file__).resolve().parent.parent / "runs/c5m/tasks/hand"
+        if not tasks.exists():
+            self.skipTest("no task boards here")
+        for task, n in (("acoustic-power-c5", 60), ("camera-block", 150), ("tof-block", 150), ("monitor-block", 150)):
+            for keepout in (False, True):
+                spec = Spec.load(tasks / task / "spec.json")
+                x0, y0, x1, y1 = spec.scope.place_bbox or spec.scope.allowed_bbox
+                spec.scope.keepout = [[x0 + (x1 - x0) * .4, y0 + (y1 - y0) * .3, x0 + (x1 - x0) * .55, y0 + (y1 - y0) * .6]] * keepout
+                with self.subTest(task=task, keepout=keepout):
+                    self.assertGreater(self.same_as_reference(Tools(tasks / task / "board", spec), n, task)[False], 5)
 
     def test_mend(self):
         """KRT's route for a pad no tap could join: its items outside the area are dropped if the pad stays joined;
@@ -1513,11 +1640,13 @@ class Fast(unittest.TestCase):
 
     def test_settle_keeps_the_full_clearance(self):
         """C1's refusals: a kicked part settled at the edit tools' 80% clearance, and KiCad's DRC then refused the whole layout."""
+        (self.src / "b.kicad_pro").write_text('{"net_settings": {"classes": [{"name": "Default", "clearance": 0.5}]}}')
         t = Tools(self.src, Spec(Scope(["C1", "C2"], ["SIG"])))
-        s, seen = search.Search(t, ["C1", "C2"]), []
-        with mock.patch.object(search, "_free_spots", lambda b, r, want, turn, radius, own, classes, *a, **k: seen.append(classes) or [want]):
-            s.settle({}, ["C1"])
-        self.assertAlmostEqual(.8 * seen[0].clearance("SIG"), t.classes.clearance("SIG"))
+        s, lay = search.Search(t, ["C1", "C2"]), {"C2": (-10, 1.05, 0)}   # C2's pads 0.45 mm from C1's: 90% of the clearance
+        self.assertTrue(_free_spots(s.near, "C2", (0, 1.05), 0, 0, ["SIG"], t.classes, t.scope, placed=[("C1", (0, 0), 0)]))
+        self.assertFalse(s.legal(lay, ["C2"], roomy=False))
+        at = s.settle(lay, ["C2"])["C2"]
+        self.assertGreaterEqual(math.hypot(max(0, abs(at[0] + 10) - .6), max(0, abs(at[1]) - .6)), .5)
 
     def test_layout_rounds_sweep_then_kick_the_best_board(self):
         """C1: every round searches the board as it is now, not the start board. Sweeps until a layout beats the start, then kicks, then a sweep after RESTART stalled rounds."""

@@ -61,14 +61,20 @@ def owned(b, own, pads, owner):
     return [(nets[q.net], q) for q in pads.get(ref, ()) if q.net in nets and pin in ("", q.name)]
 
 
-def _stray(b, own, pads, owner=None):
+def served(b, own, pads, owner=None):
+    """The (own pad, supply pad) pairs whose shortest distance counts as stray. They follow from the nets and never from where parts stand."""
     if owner:
-        return min(math.dist(p[3:5], q[3:5]) for p, q in owned(b, own, pads, owner))
+        return owned(b, own, pads, owner)
     named = [p for p in own if p.net]
     if len(named) < 2 or any(p.net not in b.zone_nets and 2 <= len(b.pads[p.net]) <= RAIL_PADS for p in named):
-        return 0
+        return []
     p = min(named, key=lambda p: (len(b.pads[p.net]), p.net))   # the supply: ground has more pads
-    return min((math.dist(p[3:5], q[3:5]) for q in b.pads[p.net] if len(pads[q.ref]) > 2), default=0)
+    return [(p, q) for q in b.pads[p.net] if len(pads[q.ref]) > 2]
+
+
+def _stray(b, own, pads, owner=None):
+    far = [math.dist(p[3:5], q[3:5]) for p, q in served(b, own, pads, owner)]
+    return min(far) if owner else min(far, default=0)   # an owner without a shared supply is a mistake in the spec
 
 
 def penalty(b, refs, weights=WEIGHTS, owners=None):

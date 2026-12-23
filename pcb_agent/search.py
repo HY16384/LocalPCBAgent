@@ -9,6 +9,7 @@ own free-spot check says so, so place_layout can put the parts exactly there. Re
 """
 import collections
 import copy
+import functools
 import itertools
 import math
 import random
@@ -17,7 +18,7 @@ import time
 from . import clean
 from .policies import Scripted, pour_fixes
 from .spec import clear_of, within
-from .board import Copper, pad_to_track
+from .board import RAIL_PADS, Copper, flylines, ideal_length, overlap, pad_to_track, point_to_track, spanning
 from .tools import _free_spots, _shape
 
 GRID, SETTLE_MM, INSET_MM = .25, (3, 8), 1   # a part is put on this grid; a kick that lands a part on another one moves it to the nearest free spot this close
@@ -31,6 +32,7 @@ OPPOSITE_MM, OPPOSITE_COST = .8, 5   # mm of search cost for each pad within OPP
 SPOKES, SPOKE_COST, SPOKE_GAP, SPOKE_REACH = 3, 4, .2, .25   # a pour pad wants SPOKES of its four spoke ways free of other pads; each one short costs
 # SPOKE_COST mm. B3's camera: of GND pads with 2 ways free 42% ended starved_thermal after routing, with 3 12%, with 4 none. Tracks do the rest.
 CHANNEL_MM = .3   # room left between a part's pads and other copper beyond the full clearance, so the router can get out: check 1 refused 9 of 10 layouts without it
+KEEP = 4096   # places remembered by each of Search's caches: an anneal keeps coming back to the same few
 snap = lambda v: round(v / GRID) * GRID
 
 
@@ -93,6 +95,43 @@ def _turn(u, v, turn):   # the way moved() turns a pad about its part
     return u * c + v * s, -u * s + v * c
 
 
+class Cells:
+    """Things by the CELL_MM square of the board they reach into: `at` finds, without a look at the rest, all within `reach` of a point and a few more."""
+    CELL_MM = 2
+
+    def __init__(self, boxed, reach):
+        self.cells = collections.defaultdict(list)
+        for (x0, y0, x1, y1), thing in boxed:
+            for i in range(math.floor((x0 - reach) / self.CELL_MM), math.floor((x1 + reach) / self.CELL_MM) + 1):
+                for j in range(math.floor((y0 - reach) / self.CELL_MM), math.floor((y1 + reach) / self.CELL_MM) + 1):
+                    self.cells[i, j].append(thing)
+
+    def at(self, x, y):
+        return self.cells.get((math.floor(x / self.CELL_MM), math.floor(y / self.CELL_MM)), ())
+
+
+def _box(pts, half=0):
+    xs, ys = zip(*pts)
+    return min(xs) - half, min(ys) - half, max(xs) + half, max(ys) + half
+
+
+def _crossings(ours, others):
+    """How many of these lines cross: board.segments_cross written out, because it runs a thousand times a step."""
+    n = 0
+    for ax, ay, bx, by in ours:
+        u, v = bx - ax, by - ay
+        for cx, cy, dx, dy in others:
+            if (u * (cy - ay) - v * (cx - ax)) * (u * (dy - ay) - v * (dx - ax)) < 0:
+                s, t = dx - cx, dy - cy
+                n += (s * (ay - cy) - t * (ax - cx)) * (s * (by - cy) - t * (bx - cx)) < 0
+    return n
+
+
+# One layout and the parts of its cost: {ref: place}, {ref: Search._put}, {net: Search._net}, crossings between nets with pads in the block, and per part
+# out_of_line, stray mm and spokes short. The next cost() starts from it and works out again only what the moved parts touch.
+Known = collections.namedtuple("Known", "at put nets crossed line stray short")
+
+
 class Search:
     def __init__(self, t, refs, weights=clean.WEIGHTS):
         self.t, self.refs, self.w, self.own, self.classes = t, list(refs), weights, t.scope.allowed_nets, Roomy(t.classes)
@@ -134,7 +173,55 @@ class Search:
         self.near = copy.copy(b)
         self.near.pads = collections.defaultdict(list, {n: ps for n, all_ in b.pads.items() if (ps := keep(all_))})
         self.near.loose, self.near.copper = keep(b.loose), [c for c in b.copper if close([*c.points, *([c.mid] if c.mid else [])], c.size / 2)]
-        self.fixed = [(p, *_as_track(p)) for ps in [*self.near.pads.values(), self.near.loose] for p in ps if p.ref not in self.refs and (_side(p) or "*.Cu" in p.layers)]
+        self.fixed = Cells([(_box([p[3:5]]), (p, *_as_track(p))) for ps in [*self.near.pads.values(), self.near.loose] for p in ps
+                            if p.ref not in self.refs and (_side(p) or "*.Cu" in p.layers)], 3)
+        self.alone = {r: self._only(r) for r in self.refs}   # each part as a board of its own: moving it need not look through the rest
+        self._prepare_legal()
+        self._prepare_cost(count)
+
+    def _only(self, r):
+        out = copy.copy(self.b)
+        out.pads = {n: mine for n, ps in self.b.pads.items() if (mine := [p for p in ps if p.ref == r])}
+        out.loose, out.poses = [p for p in self.b.loose if p.ref == r], {r: self.b.poses[r]}
+        out.yards, out.bodies = {r: self.b.yards[r]} if r in self.b.yards else {}, {}
+        return out
+
+    def _prepare_legal(self):
+        """What _free_spots works out anew for every spot, and that stays the same while only the block's parts move."""
+        b = self.near
+        self._stand, self._free, self._around, self._faces = (functools.lru_cache(KEEP)(f) for f in (self._stand, self._free, self._around, self._faces))
+        self.gap = {roomy: functools.lru_cache(None)(c.clearance) for roomy, c in ((True, self.classes), (False, self.tight))}
+        self.layers = {r: frozenset(l for p in self._stand(r, None)[1] for l in p[0].layers) for r in self.refs}
+        self.most = .8 * max(map(self.gap[True], {"", *b.pads, *(c.net for c in b.copper)})) + 1e-6   # the widest gap the check asks for
+        self.obstacles = [(c, c.size / 2, None if c.kind == "via" else {c.layer}, None) for c in b.copper if c.net not in self.own]
+        self.obstacles += [(*_as_track(p), {*p.layers}, p) for ps in [*b.pads.values(), b.loose] for p in ps if p.ref not in self.refs]
+        self.obstacles += [(Copper(None, "", "edge", uv, None, None, 0, False), 0, None, None) for uv in b.edges]
+        self.edge = getattr(self.classes, "edge", .2)
+        # how far each part reaches from its centre, with its courtyard: the same at every angle
+        self.size = {r: max([math.dist(at, p[3:5]) + math.hypot(p.w, p.h) / 2 for p in [*(q[0] for q in pads), *([yard] if yard else [])]], default=0)
+                     for r in self.refs for at, pads, yard, _ in [self._stand(r, None)]}
+        self.yards = Cells([(_box([o[3:5]], math.hypot(o.w, o.h) / 2), o) for r, o in b.yards.items() if r not in self.refs],
+                           max((math.hypot(o.w, o.h) / 2 for r, o in b.yards.items() if r in self.refs), default=0))
+        self.home = {r: self._outside(b.poses[r][:2]) for r in self.refs}
+
+    def _prepare_cost(self, count):
+        """The nets, lines and supply pins the cost looks at. None of them depend on where the parts stand."""
+        b, refs, self._last = self.b, {r for r in self.refs if r in self.b.poses}, ()
+        self._put, self._net, self._beside = (functools.lru_cache(KEEP)(f) for f in (self._put, self._net, self._beside))
+        seen, place, pads = collections.Counter(), {}, collections.defaultdict(list)   # place: a block pad's part and its number in _put
+        for p in (p for ps in [*b.pads.values(), b.loose] for p in ps):
+            pads[p.ref].append(p)
+            if p.ref in refs:
+                place[id(p)] = p.ref, seen[p.ref]
+                seen[p.ref] += 1
+        self.nets = {n: ([place.get(id(p), p) for p in ps], [r for r in self.refs if any(p.ref == r for p in ps)]) for n, ps in sorted(b.pads.items())
+                     if n not in b.zone_nets and len(ps) > 1 and any(p.ref in refs for p in ps)}
+        self.lined = [n for n, (ps, _) in self.nets.items() if len(ps) <= RAIL_PADS]
+        self.rest = [(*p[3:5], *q[3:5]) for n, p, q, _ in flylines(b, ()) if n not in self.nets]
+        self.rows = [r for r in b.yards if r in refs and count[r] == 2]   # in the order clean.terms adds them up
+        self.beside = Cells([(_box([y[3:5]], y.w + y.h), y) for r, y in b.yards.items() if r not in refs and count[r] == 2],
+                            clean.NEAR + .01 + max((b.yards[r].w + b.yards[r].h for r in self.rows), default=0))
+        self.serves = {r: [(place[id(p)][1], place.get(id(q), q)) for p, q in clean.served(b, pads[r], pads, (self.owners or {}).get(r))] for r in refs if count[r] == 2}
 
     def centre(self, lay, r):
         x, y = self.b.poses[r][:2]
@@ -143,9 +230,68 @@ class Search:
 
     def legal(self, lay, refs, roomy=True):
         """Each part in refs is free of the board, its copper, and every other part where the layout puts it; with a routing channel unless roomy is False."""
-        for r in refs:
-            if not self._spot(lay, r, 0, roomy):
-                return False
+        return all(self._free(r, lay.get(r, (0, 0, 0)), roomy) and all(self._apart(r, lay.get(r, (0, 0, 0)), o, lay.get(o), roomy) for o in self.refs if o != r) for r in refs)
+
+    # legal() asks what _free_spots(radius=0) answers, with the same tests: first against what stays, remembered per place, then against the other parts.
+    # The boxes and circles only skip what is too far away to matter.
+
+    def _stand(self, r, place):
+        """The part where a layout puts it, or as it is on the board: its centre, [(pad, its radius, itself as a track, half the track's width)], its courtyard,
+        and how far from the centre _free_spots looks for things in the way."""
+        b, (x, y) = self.alone[r], self.b.poses[r][:2]
+        if place is None:
+            at, pads, yard = (x, y), [p for ps in [*b.pads.values(), b.loose] for p in ps], b.yards.get(r)
+        else:
+            at = x + place[0], y + place[1]
+            pads, yard = _shape(b, r, at, place[2])
+        return at, [(p, math.hypot(p.w, p.h) / 2, *_as_track(p)) for p in pads], yard, max((math.dist(at, p[3:5]) + math.hypot(p.w, p.h) / 2 for p in pads), default=0) + 1
+
+    def _outside(self, at):
+        return sum((v > at[1]) != (n > at[1]) and at[0] < u + (at[1] - v) * (m - u) / (n - v) for (u, v), (m, n) in self.near.edges) % 2
+
+    def _around(self, layers, reach):
+        """The obstacles that share a layer with a part that has pads on `layers`."""
+        return Cells([(box, (*box, c, half, p)) for c, half, on, p in self.obstacles if on is None or on & layers or "*.Cu" in layers or p and "*.Cu" in on
+                      for box in [_box(c.points, half)]], reach)
+
+    def _free(self, r, place, roomy):
+        """Whether the part may stand here as far as the scope, the board edge and everything that stays goes."""
+        at, pads, yard, reach = self._stand(r, place)
+        if not all(self.scope.holds((p.x, p.y)) for p, *_ in pads) or self._outside(at) != self.home[r]:
+            return False
+        if self.scope.keepout and not clear_of(self.scope.keepout, [p for p, *_ in pads], yard):
+            return False
+        if yard and any(o.layers == yard.layers and math.dist(at, o[3:5]) < reach + math.hypot(o.w, o.h) and overlap(yard, o) for o in self.yards.at(yard.x, yard.y)):
+            return False
+        gap, near = self.gap[roomy], self._around(self.layers[r], math.ceil(max((k[1] for k in pads), default=0) + max(self.most, self.edge)))
+        for p, radius, *_ in pads:
+            mine, far = gap(p.net or ""), radius + max(self.most, self.edge)
+            for x0, y0, x1, y1, c, half, q in near.at(p.x, p.y):
+                if p.x + far < x0 or p.x - far > x1 or p.y + far < y0 or p.y - far > y1 or c.net == p.net and c.kind not in ("pad", "edge"):
+                    continue
+                if pad_to_track(p, c) < (self.edge if c.kind == "edge" else half + .8 * max(gap(c.net or ""), mine)) and (
+                        c.kind == "edge" or (math.dist(at, q[3:5]) < reach + math.hypot(q.w, q.h) / 2 if q else point_to_track(at, c) < reach)):
+                    return False
+        return True
+
+    def _faces(self, r, o):
+        """For each pad of o, whether it shares a layer with a pad of r."""
+        return [bool(self.layers[r] & {*p.layers} or "*.Cu" in self.layers[r] or "*.Cu" in p.layers) for p, *_ in self._stand(o, None)[1]]
+
+    def _apart(self, r, place, o, other, roomy):
+        """Whether part r here is clear of the block's part o there."""
+        at, pads, yard, reach = self._stand(r, place)
+        to, theirs, box, _ = self._stand(o, other)
+        if math.dist(at, to) > self.size[r] + self.size[o] + self.most:
+            return True
+        if yard and box and box.layers == yard.layers and math.dist(at, box[3:5]) < reach + math.hypot(box.w, box.h) and overlap(yard, box):
+            return False
+        gap = self.gap[roomy]
+        for (q, wide, c, half), faces in zip(theirs, self._faces(r, o)):
+            if faces and math.dist(at, q[3:5]) < reach + wide:
+                for p, radius, *_ in pads:
+                    if math.dist(p[3:5], q[3:5]) < radius + wide + self.most and pad_to_track(p, c) < half + .8 * max(gap(q.net or ""), gap(p.net or "")):
+                        return False
         return True
 
     def below(self, lay, r):
@@ -153,7 +299,7 @@ class Search:
         key = (r, lay.get(r))
         if key not in self._below:
             n = 0
-            for p in _shape(self.b, r, *self.centre(lay, r))[0]:
+            for p in _shape(self.alone[r], r, *self.centre(lay, r))[0]:
                 for q, c, half in self.under.get(_side(p), ()):
                     if math.dist((p.x, p.y), (q.x, q.y)) < (math.hypot(p.w, p.h) + math.hypot(q.w, q.h)) / 2 + OPPOSITE_MM:
                         gap = pad_to_track(p, c) - half
@@ -167,14 +313,80 @@ class Search:
         return _free_spots(self.near, r, want, turn, radius, self.own, self.classes if roomy else self.tight, self.scope, placed=placed, tries=1)
 
     def cost(self, lay):
-        m = moved(self.b, lay)
-        return clean.placement_cost(m, self.refs, self.w, self.owners) + OPPOSITE_COST * sum(self.below(lay, r) for r in self.refs) + SPOKE_COST * self.starved(m)
+        """clean.placement_cost of the moved board, plus pads below others and starved pour pads: to the last bit what working it all out anew gives,
+        because the parts are added up in the same order. Only what the moved parts touch is worked out: a refused step goes back, so two layouts are kept."""
+        old = min(self._last, key=lambda k: sum(lay.get(r) != k.at[r] for r in self.refs), default=None)
+        new = self._know(lay, old)
+        self._last = (new, old) if old else (new,)
+        terms = {"crossings": new.crossed + sum(k[2] for k in new.nets.values()), "out_of_line": round(sum(new.line[r] for r in self.rows), 3),
+                 "stray_mm": round(sum(new.stray[r] for r in self.serves), 3)}
+        return (sum(k[0] for k in new.nets.values()) + sum(self.w[k] * v for k, v in terms.items())
+                + OPPOSITE_COST * sum(self.below(lay, r) for r in self.refs) + SPOKE_COST * sum(new.short.values()))
+
+    def _put(self, r, place):
+        """The part as moved() puts it: its pads, its courtyard, its pads on copper as starved() takes them, and the box round their centres."""
+        m = self.alone[r] if place is None else moved(self.alone[r], {r: place})
+        pads = [p for ps in [*m.pads.values(), m.loose] for p in ps]
+        ways = [(p, *_as_track(p)) for p in pads if _side(p) or "*.Cu" in p.layers]
+        return pads, m.yards.get(r), ways, _box([p[3:5] for p, *_ in ways]) if ways else None
+
+    def _net(self, n, places):
+        """A net with its block pads in these places: its ideal length, its (lines at a block pad, other lines), and how many of those cross the lines of nets without one."""
+        pads, at = self.nets[n][0], dict(zip(self.nets[n][1], places))
+        pads = [self._put(p[0], at[p[0]])[0][p[1]] if type(p) is tuple else p for p in pads]
+        ours, others = [], []
+        for p, q in spanning(pads) if len(pads) <= RAIL_PADS else ():
+            (ours if p.ref in at or q.ref in at else others).append((*p[3:5], *q[3:5]))
+        return ideal_length(pads), (ours, others), _crossings(ours, self.rest)
+
+    def _beside(self, r, place):
+        """Small parts outside the block that clean._out_of_line may compare this one with."""
+        a = self._put(r, place)[1]
+        return [o for o in self.beside.at(a.x, a.y) if math.dist(a[3:5], o[3:5]) <= clean.NEAR + a.w + a.h + o.w + o.h]
+
+    def _know(self, lay, old):
+        at = {r: lay.get(r) for r in self.refs}
+        gone = [r for r in self.refs if not old or at[r] != old.at[r]]
+        if not gone:
+            return old
+        put = {**(old.put if old else {}), **{r: self._put(r, at[r]) for r in gone}}
+        touched = [k.put[r] for k in (old,) if k for r in gone] + [put[r] for r in gone]   # where the moved parts were and are
+        nets, crossed = dict(old.nets) if old else dict.fromkeys(self.nets), old.crossed if old else 0
+        for n, (_, refs) in self.nets.items():
+            if any(r in gone for r in refs):
+                was, nets[n] = nets[n], self._net(n, tuple(at[r] for r in refs))
+                for m in self.lined if n in self.lined else ():
+                    if m != n and nets[m]:
+                        crossed += self._between(nets[n], nets[m]) - (self._between(was, nets[m]) if was else 0)
+        line, stray, short = ({**d} for d in (old[4:] if old else ({}, {}, {})))
+        for r in self.rows:
+            a = put[r][1]
+            if r in gone or any(y and math.dist(a[3:5], y[3:5]) <= clean.NEAR + a.w + a.h + y.w + y.h for _, y, *_ in touched):
+                line[r] = clean._out_of_line(a, [*self._beside(r, at[r]), *(put[o][1] for o in self.rows if o != r)])
+        for r, pairs in self.serves.items():
+            if r in gone or any(type(q) is tuple and q[0] in gone for _, q in pairs):
+                stray[r] = min((math.dist(put[r][0][i][3:5], (put[q[0]][0][q[1]] if type(q) is tuple else q)[3:5]) for i, q in pairs), default=0)
+        close = lambda p, q: p and q and p[0] < q[2] + 3 and q[0] < p[2] + 3 and p[1] < q[3] + 3 and q[1] < p[3] + 3   # as far as _clear looks
+        for r in self.fed:
+            if r in gone or any(close(put[r][3], k[3]) for k in touched):
+                short[r] = self._short(put[r][2], [k for o in self.refs if o != r and close(put[r][3], put[o][3]) for k in put[o][2]])
+        return Known(at, put, nets, crossed, line, stray, short)
+
+    @staticmethod
+    def _between(a, b):
+        """Crossings of two nets' lines, but for those between two lines without a block pad."""
+        (ours, others), (theirs, rest) = a[1], b[1]
+        return _crossings(ours, theirs) + _crossings(ours, rest) + _crossings(others, theirs)
 
     def starved(self, m):
         """Spoke ways short of SPOKES, summed over the block's pads on their own net's pour (see SPOKES)."""
         mine = [(p, *_as_track(p)) for ps in [*m.pads.values(), m.loose] for p in ps if p.ref in self.refs and (_side(p) or "*.Cu" in p.layers)]
+        return sum(self._short([k for k in mine if k[0].ref == r], [k for k in mine if k[0].ref != r]) for r in self.fed)
+
+    def _short(self, own, others):
+        """The same for one part, by its own pads and those of the block's other parts."""
         short = 0
-        for p, *_ in mine:
+        for p, *_ in own:
             if p.ref not in self.fed or (p.net, _side(p)) not in self.poured:
                 continue
             key = p.ref, p.name, p.x, p.y, p.angle
@@ -183,8 +395,8 @@ class Search:
                 for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1)):
                     ex = (p.w / 2 if u else p.h / 2) + SPOKE_REACH
                     tips.append(p._replace(x=p.x + (u * math.cos(a) + v * math.sin(a)) * ex, y=p.y + (-u * math.sin(a) + v * math.cos(a)) * ex, w=.3, h=.3, angle=0))
-                self._ways[key] = self._clear(p, tips, [*self.fixed, *(k for k in mine if k[0].ref == p.ref)])
-            short += max(0, SPOKES - len(self._clear(p, self._ways[key], (k for k in mine if k[0].ref != p.ref))))
+                self._ways[key] = self._clear(p, tips, [*self.fixed.at(p.x, p.y), *own])
+            short += max(0, SPOKES - len(self._clear(p, self._ways[key], others)))
         return short
 
     @staticmethod

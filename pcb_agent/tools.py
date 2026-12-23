@@ -1,6 +1,7 @@
 """Edit tools. Every edit is atomic: it is built and verified on a scratch copy, then replaces the board."""
 import collections
 import contextlib
+import copy
 import functools
 import itertools
 import json
@@ -496,7 +497,7 @@ class Tools:
             if not one:
                 d = self._hits(s, refs)
             # Fanout pour-pad taps before signal routing so signal traces do not box in decoupling pads.
-            untapped = [p for p in _open_pads(d, zone) if p[2] in refs and not self._tap(s, *p)]
+            untapped = self._tap_all(s, [p for p in _open_pads(d, zone) if p[2] in refs])
             if route:
                 placed = s.board.text
                 try:
@@ -682,6 +683,43 @@ class Tools:
             still = True
         return still
 
+    def _tap_all(self, s, pads):
+        """_tap for each of these (net, pad, ref), with one DRC when every pad's first choice holds, which is just what _tap would draw one by one.
+        If the taps bring a new error, all go and _tap does them one by one; if some pads only stay open, just theirs go. The pads no tap could join."""
+        start, b, taps, redo = s.board.text, copy.copy(s.board), {}, pads
+        for p in pads if len(pads) > 1 else ():   # each sees the ones before it, so they keep clear of each other
+            if tap := next(self._taps(b, *p), None):
+                taps[p] = tap
+                b.copper = [*b.copper, *tap]
+        if len(taps) > 1:   # with fewer there is nothing to save
+            s.write(self._drawn(start, itertools.chain(*taps.values())))
+            d = self._drc(s)
+            if not self._tap_errors(d):
+                redo, ends = [p for p in pads if p not in taps], set()
+                for p, tap in list(taps.items()):   # a tap that ends on one that goes has to go with it
+                    if _open_pad(d, *p) or tap[0].points[1] in ends:
+                        redo.append(p)
+                        ends.update(q for c in taps.pop(p) for q in c.points)
+                if not ends:
+                    return redo
+            else:
+                taps = {}
+            s.write(self._drawn(start, itertools.chain(*taps.values())))
+        return [p for p in redo if not self._tap(s, *p)]
+
+    def _drawn(self, text, taps):
+        """The board text with this copper added."""
+        return text[:text.rstrip().rfind(")")] + "".join(
+            f'\t(via (at {c.points[0][0]} {c.points[0][1]}) (size {c.size}) (drill {self.classes.via(c.net)[1]}) (layers "F.Cu" "B.Cu") (net "{c.net}") (uuid "{uuid.uuid4()}"))\n'
+            if c.kind == "via" else
+            f'\t(segment (start {c.points[0][0]} {c.points[0][1]}) (end {c.points[1][0]} {c.points[1][1]}) (width {c.size}) (layer "{c.layer}") (net "{c.net}") (uuid "{uuid.uuid4()}"))\n'
+            for c in taps) + ")\n"
+
+    def _tap_errors(self, d):
+        new = errors(d) - errors(self.known)   # anywhere along the tap, and not errors the board had already
+        del new["starved_thermal"]
+        return new
+
     def _tap(self, s, net, name, ref):
         """Join a zone pad to its pour as a designer would: a short track on the pad's layer to copper of the net that is already there,
         or else to one new through via beside the pad, where a pour of the net lies on another layer. True if the DRC then finds the pad joined.
@@ -689,9 +727,19 @@ class Tools:
         and as wide as most of the net was at the start if that fits: U4's output feeds all of +1V8, which is wider than its class.
         ponytail: straight tracks only, to points within TAP_MM or a via at 8 directions and two distances; at most 2 DRCs a width.
         Pours count by their outline, not their fill, so a via may still land in a gap of the fill: the DRC catches that. No blind or buried vias."""
-        b = s.board
+        start = s.board.text
+        for tap in self._taps(s.board, net, name, ref):
+            s.write(self._drawn(start, tap))
+            d = self._drc(s)
+            if not _open_pad(d, net, name, ref) and not self._tap_errors(d):
+                return True
+        s.write(start)
+        return False
+
+    def _taps(self, b, net, name, ref):
+        """The taps worth a DRC for this pad, best first: [the track, and the via if it needs one]."""
         pad = next(p for p in b.pads[net] if p.ref == ref and p.name == name)
-        size, drill = self.classes.via(net)
+        size, _ = self.classes.via(net)
         least, gap = self.classes.width(net) or .25, self.classes.clearance(net)
         layer = next((l for l in pad.layers if l.endswith(".Cu") and l != "*.Cu"), "F.Cu")
         reach = math.hypot(pad.w, pad.h) / 2
@@ -716,21 +764,11 @@ class Tools:
             return not via or (all(point_to_track(v, e) > size / 2 + .3 for e in self._edges(b))
                                and not any(c.net != net and point_to_track(v, c) < c.size / 2 + size / 2 + max(gap, self.classes.clearance(c.net)) for c in b.copper)
                                and all(pad_to_track(p, hole) >= size / 2 + gap for p in others))
-        start = b.text
         spots = sorted(ring + there, key=lambda m: (m[1], math.dist(m[0], pad[3:5])))
         for w, v, via in (m for w in sorted({least, max(least, (self.widths.get(net) or (0, 0))[1])}, reverse=True)
                           for m in [(w, *m) for m in spots if clear(*m, w)][:2]):
             v = tuple(round(c, 4) for c in v)
-            s.write(start[:start.rstrip().rfind(")")] +
-                    f'\t(segment (start {pad.x} {pad.y}) (end {v[0]} {v[1]}) (width {w}) (layer "{layer}") (net "{net}") (uuid "{uuid.uuid4()}"))\n' +
-                    (f'\t(via (at {v[0]} {v[1]}) (size {size}) (drill {drill}) (layers "F.Cu" "B.Cu") (net "{net}") (uuid "{uuid.uuid4()}"))\n' if via else "") + ")\n")
-            d = self._drc(s)
-            new = errors(d) - errors(self.known)   # anywhere along the tap, and not errors the board had already
-            del new["starved_thermal"]
-            if not _open_pad(d, net, name, ref) and not new:
-                return True
-        s.write(start)
-        return False
+            yield [Copper(None, net, "segment", (pad[3:5], v), None, layer, w, False), *([Copper(None, net, "via", (v,), None, None, size, False)] if via else [])]
 
     def _edges(self, b):
         return [Copper(None, "", "edge", uv, None, None, 0, False) for uv in b.edges]
