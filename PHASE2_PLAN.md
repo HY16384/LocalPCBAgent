@@ -1,6 +1,6 @@
 # Phase 2 plan: three arms on unseen boards
 
-Status: design approved, preparation (section 6, steps 1 to 4) done, no run started and nothing sent to Claude.
+Status: finished on 2026-12-23. **Arm B did not pass** (results in section 8). 18 runs, 70 of 225 requests, $4.82 of $25.
 
 **Question:** does "Claude writes the spec and reviews, the local engine places and routes" (Arm B) beat both Claude editing the board directly (Arm A) and the engine without any model (Arm C)?
 
@@ -102,8 +102,36 @@ Done, without Claude calls:
 3. **Validator.** It refused IC1 of the mixer as "sitting in a pour drawn for it", though that pour is on the other side of the board. Now only a pour on the pin's own layer counts. The converter pours on earlier boards stay protected.
 4. **Arm A** (`pcb_agent/direct.py`), the open conversation and the two caps (`manager.py`), and the runner (`scripts/p2_arms.py`).
 
-Still to do, needs permission to send data: a smoke test of Arm A on `camera`, 5 turns. `p2_arms.py smoke` then checks, and stops if one fails: every turn answered, the cache read from turn 2 on, each reported price within 10% of what that turn's tokens cost, and the projected total within both caps.
+5. **Smoke test** of Arm A on `camera`, 5 turns, $0.47: every turn answered, the cache was read from turn 2 on, each price was that turn's own, and the projected total stayed within both caps.
 
-## 7. Open decision
+## 7. Permission
 
-Sending the facts and pictures of these three public boards, and of `camera` for the smoke test, to Claude, within 225 requests and $25 list price.
+Given on 2026-12-23, before the smoke test: the facts and pictures of these three public boards, and of `camera`, go to Claude, within 225 requests and $25 list price.
+
+## 8. Results
+
+| Pass rule (section 4) | Needed | Result | |
+|---|---|---|---|
+| B against A, price | 5 times lower | 2.3 times lower ($1.39 against $3.26, shared specs counted in both) | failed |
+| B against A, score | 5 of 6 won, no added errors | 4 won, 1 lost, 1 tied, no added errors | failed |
+| B against C, score | 4 of 6 won, no block lost twice | 2 won, 2 lost, 2 tied, no block lost twice | failed |
+| Blind review | at least as high as A, and as C, in most pairs | as high as A in 1 of 6, as C in 5 of 6 | failed |
+
+Own cost = routing of the block plus the tidiness penalty, in mm, lower is better. The ranking was given before the key was opened.
+
+| Block, seed | A | B | C | Blind ranking |
+|---|---|---|---|---|
+| `cold-uart` 0 | 276.2 | 277.4 | 262.6 | A > B > C |
+| `cold-uart` 1 | 299.6 | 265.9 | 266.0 | A > B = C |
+| `pic-boost` 0 | 249.9 | 214.9 | 218.2 | B > C > A |
+| `pic-boost` 1 | 234.3 | 242.1 | 217.6 | A > C > B |
+| `mixer-ref` 0 | 299.9 | 280.1 | 288.0, 6 width faults | A > B = C |
+| `mixer-ref` 1 | 300.4 | 286.5 | 282.1, 6 width faults | A > B > C |
+
+- **A was first in 5 of 6 blind groups**, and took 2 to 12 minutes against 39 to 47 for B and C. Every A run ended itself; no limit stopped one.
+- **The score does not measure what the reviewer prefers.** It agrees with 9 of the 16 decided blind pairs. New weights for its existing terms reach 12 at best, fitted on these same pairs.
+- **What Claude's spec added:** the +12V width on `mixer-ref`, which the rule spec missed on both seeds.
+- **The critic improved 1 of 6 boards** (`cold-uart` 0, by 5 mm). It was wrong twice when it said "done": C3 on `mixer-ref` 0 "sits 3.8 mm from IC1.8 only because" of C2's pins, but A put it at 2.1 mm; the switch node on `pic-boost` 1 is "short and wide" at 16.2 mm, but C made it 8.1 mm.
+- **On `mixer-ref` 1 the critic named the right move** (R1 to the left, C3 beside IC1.8). The spec can only forbid places, so two keepouts did not get there. The score would have refused it too: A's layout, with C3 there, costs 14 mm more.
+
+Limits: 3 small blocks, one reviewer, one ranking. These boards are now tuning boards: a change made because of them needs new boards to confirm it.
