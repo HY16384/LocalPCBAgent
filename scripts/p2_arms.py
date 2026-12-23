@@ -67,8 +67,8 @@ def check():
               f"   the rule spec finds {sum(got.get(c) == o for c, o in want.items())} of {len(want)} owners; widths {[(r['nets'], r['min_width_mm']) for r in rule['hard_constraints']['net_width']]}")
 
 
-def run_direct(folder, f, spec, out, start_drc, turns=direct.TURNS, seconds=(1 + ROUNDS) * SECONDS, **note):
-    talk = manager.Talk(frontier(), direct.brief(f, spec), **note)
+def run_direct(folder, f, spec, out, start_drc, turns=direct.TURNS, seconds=(1 + ROUNDS) * SECONDS, ask=None, **note):
+    talk = manager.Talk(ask or frontier(), direct.brief(f, spec), **note)
     try:
         policy = direct.Direct(talk, turns)
         return Harness(folder, out, Limits(seconds=seconds, **policy.limits), Spec.parse(spec), start_drc).run(policy)

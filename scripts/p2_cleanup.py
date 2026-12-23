@@ -38,21 +38,25 @@ def spec(g):
     return Spec.parse({**d, "decouple": {**d["decouple"], **OWNERS}})
 
 
-def run(how, g):
+def adjust(how, draft, out, spec, start_drc, seed=0):
     """routing: max_non_improving=1 takes a reroute that does not help back at once, so every step starts from the best board."""
-    policy = Scripted() if how == "routing" else Wiggle(seconds=SECONDS)
+    policy = Scripted() if how == "routing" else Wiggle(seed, SECONDS)
     limits = Limits(**{**dict(max_non_improving=1, stall_limit=10 ** 6, transactions=10 ** 6), **getattr(policy, "limits", {})}, seconds=SECONDS)
-    h = Harness(before(g), DIRS[how] / g, limits, spec(g), drc(board_file(hand(g) / "board")))
+    h = Harness(draft, out, limits, spec, start_drc)
     policy.tools = h.tools
-    out = h.run(policy)
+    result = h.run(policy)
     if how == "wiggle":
         h.log(type="search", trace=policy.trace)
         s = Leashed(h.tools, h.tools.scope.allowed_refs, caps=policy.caps)
         if far := [r for r, mm in s.caps.items() if s.stray({}, r) > mm]:
-            raise SystemExit(f"{g}: {far} left their pins")
-    elif Board(board_file(before(g))).poses != Board(board_file(after(g))).poses:
-        raise SystemExit(f"{g}: a part moved")
-    return g, {k: out[k] for k in ("stop", "transactions", "start", "best", "seconds")}
+            raise SystemExit(f"{out}: {far} left their pins")
+    elif Board(board_file(draft)).poses != Board(board_file(out / "best")).poses:
+        raise SystemExit(f"{out}: a part moved")
+    return {k: result[k] for k in ("stop", "transactions", "start", "best", "seconds")}
+
+
+def run(how, g):
+    return g, adjust(how, before(g), DIRS[how] / g, spec(g), drc(board_file(hand(g) / "board")))
 
 
 def faults_and_cost(g, folder):

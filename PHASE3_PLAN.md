@@ -1,6 +1,6 @@
 # Phase 3 plan: Claude places, the engine adjusts
 
-Status: step 1 done on 2026-12-23, all its checks passed (section 7), no Claude calls. Step 2 needs permission to send data.
+Status: step 1 done on 2026-12-23, all its checks passed (section 7). The reviewer preferred the wiggled board in all 4 blind pairs and with that approved step 2. Step 2 done the same day (section 8): Claude's drafts with cleaned-up routing beat the engine alone in all 4 blind pairs; the wiggle moved nothing.
 
 **Question:** on dense SMD blocks, is a placement drawn by Claude and then adjusted a little by the engine better than the same placement with only its routing cleaned up, and better than the engine alone?
 
@@ -39,7 +39,7 @@ Routing only and Wiggle get 15 minutes each from the same draft. Wiggle's result
 3. **Blind review:** 4 groups of 3 pictures (Routing only, Wiggle, Engine alone), the same nets highlighted in all three.
 4. **Two new dense boards**, only if step 3 passes. `camera` and `tof` have been used for tuning, so they cannot confirm anything. Separate plan, price and permission.
 
-The spec is the one Claude wrote for each block in Phase 1, so no new spec calls. One change, for all arms: on `camera`, C9 and C10 belong to U1.E8 and U1.C12, as Claude's critic found in Phase 1. Without an owner the engine alone would let them drift, which would be unfair to it. The hand-written spec scores all arms, as before.
+The spec is the one Claude wrote for each block in Phase 1, so no new spec calls. One change, for all arms: on `camera`, C9 and C10 belong to U1.E8 and U1.C12, as Claude's critic found in Phase 1. Without an owner the engine alone would let them drift, which would be unfair to it. The hand-written spec scores all arms, as before. One exception, set before any run: on `tof`, Claude's spec gives C5 to U1.A3 and C6 to U1.B7, the hand-written one the other way round. Both are 100 nF between +1V8 and ground, so the score uses the owners the arms were given.
 
 ## 4. What counts as passing
 
@@ -74,8 +74,8 @@ Per draft, from what the turns of the `camera` smoke test cost:
 
 ## 6. Permission needed
 
-- **Now:** step 1, which sends nothing.
-- **Before step 2:** sending the facts and pictures of `camera` and `tof` to Claude, within 125 requests and $12 list price.
+- **Step 1:** sends nothing.
+- **Step 2, given on 2026-12-23:** sending the facts and pictures of `camera` and `tof` to Claude, within 125 requests and $12 list price.
 
 ## 7. Results of step 1
 
@@ -94,3 +94,27 @@ Own cost in mm by the rubric, open connections in brackets where there are any.
 - **No board got worse**, and no part left its leash or a capacitor its pin.
 - **The first round failed two checks.** `pic-boost` 0 did not change, because the 2% rule came too early (see section 2). `camera` kept one open connection in both arms.
 - **`camera` was not held up by its placement.** U3.7 could not reach its pour because of two gaps in the engine, now closed: `_taps` ignored the chip's own pins and tried only a track across pin 8; and nothing lifted the tracks that walled the pin in. With both closed, routing only finishes this draft too. All arms of step 2 use the new engine, so earlier `camera` and `tof` results cannot be compared with it.
+
+**Blind review** (2026-12-23), routing only against wiggle, on the 4 boards where the wiggled placement counts. The reviewer preferred the wiggle in all 4: `cold-uart` 0 (close), `cold-uart` 1, `pic-boost` 0 (clear, though the parts stood more neatly before) and `camera` (by far; its routing could still be better). The rules were developed on these drafts, so this is no confirmation yet.
+
+## 8. Results of step 2
+
+2026-12-23, 16 runs, 89 of 125 requests, $5.41 list price ($1.35 per draft), no failed call. Own cost in mm by the rubric. No board has added errors; all four `camera` boards keep the 7 errors that were there from the start.
+
+| Draft | As drawn | Routing only | Wiggle | Engine alone |
+|---|---|---|---|---|
+| `camera` 0 | 167.7, 8 vias | 163.5, 7 vias | 163.5, no part moved | 178.2, 10 vias |
+| `camera` 1 | 180.8, 9 vias | 173.5, 7 vias | 173.5, no part moved | 213.6, 14 vias |
+| `tof` 0 | 274.3, 19 vias | 268.1, 19 vias | 268.3, no part moved | 258.4, 12 vias, **3 open** |
+| `tof` 1 | 315.5, 23 vias | 307.2, 22 vias | 307.0, no part moved | 314.3, 20 vias, **1 open** |
+
+Time: 5 to 12 minutes per draft and 3 to 15 for its routing, against 46 for the engine alone.
+
+- **Finished:** passed, 4 of 4.
+- **Wiggle against Routing only:** passes only on paper, because the results are the same boards. It found no shift worth routing, routed three layouts per draft, and none was better. It stops after three failures in a row and used under 6 of its 15 minutes on `camera`, so this says that the wiggle as built does not help here, not that nothing can. By the rule in section 4, **Routing only is kept**.
+- **Against Engine alone:** passed. The reviewer preferred Claude's draft in 4 of 4 blind pairs, by far on both `tof` boards, where the engine left MISO_1V8 open.
+- **Price:** passed.
+
+The reviewer saw parts standing on J1's pads on some boards. J1 is on the back and those parts are on the front, so nothing overlaps; the copper picture draws the pads of both sides.
+
+`camera` and `tof` were used to tune the engine, so step 4 has to confirm this on new boards.
