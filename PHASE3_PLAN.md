@@ -1,0 +1,78 @@
+# Phase 3 plan: Claude places, the engine adjusts
+
+Status: step 1 approved on 2026-12-23 (no Claude calls). Step 2 waits for its results and for permission to send data.
+
+**Question:** on dense SMD blocks, is a placement drawn by Claude and then adjusted a little by the engine better than the same placement with only its routing cleaned up, and better than the engine alone?
+
+## 1. Arms
+
+| Arm | Start | What the engine may do | Claude calls |
+|---|---|---|---|
+| **Draft** | scattered block | nothing; Claude edits the board as in Phase 2 arm A | up to 30 per draft |
+| **Routing only** | the draft | reroute (`p2_cleanup.py`) | 0 |
+| **Wiggle** | the same draft | shift, wiggle, reroute (section 2) | 0 |
+| **Engine alone** | scattered block | everything, by the same spec, 45 minutes | 0 |
+
+Routing only and Wiggle get 15 minutes each from the same draft, so they differ only in what the engine may do.
+
+## 2. The wiggle
+
+1. **Shift.** Move a whole chip with its small parts by one (dx, dy) of at most 5 mm, or the whole block by at most 10 mm, inside the work area. (Arm A put `pic-boost` 0 about 9 to 10 mm too high, so 5 mm would stop halfway.) `shift_cluster` in `Search.apply` does this already; moving the whole block is new. The estimate ranks the shifts and the best 3 are routed. It runs once, before the wiggle: shifts inside every search step made `camera` 10% worse earlier.
+2. **Wiggle.** The existing search, but each part stays within a leash around its place after the shift:
+   - 1.5 mm on a board without open connections or new errors, 3 mm otherwise.
+   - No turning, except for movable parts at an open connection or new error, in its way (`Tools.blockers`), or within 3 mm of the pad concerned: on dense boards it is often a neighbour that blocks a pad.
+   - No swaps and no jumps across the board.
+3. **Capacitor rule.** A capacitor stays within max(3 mm, its distance in the draft) of its pin. This is a legality test, like an overlap, so track length cannot buy it off, and it also holds in step 1. A capacitor without an owner in the spec counts to the nearest supply pin, as the score does.
+4. **Rerouting** as in Routing only.
+
+**When a change is kept:** if it has fewer open connections or errors; or, for a new placement on a board that is already clean, if it lowers the block's own cost by more than 2%. The rerouting at the end moves no part and keeps every improvement, however small: on `mixer-ref` it saved only 1.1% and 1.7%, and the reviewer saw the difference. The score matched the reviewer's taste no better than chance in Phase 2, so it may not trade the draft's layout for a millimetre.
+
+**Is 3 mm right?** On the designers' own boards the capacitors stand 1.1 to 2.9 mm from their pins on `camera`, `tof`, `monitor` and `acoustic-power`, and 3.4 to 6.3 mm on the three Phase 2 boards. So 3 mm fits dense SMD boards, and the max() is needed for the others.
+
+## 3. Steps
+
+1. **Build and test the wiggle, no Claude calls.** Seven drafts exist: the six arm A boards and the 5-turn `camera` draft of the smoke test. Go on only if:
+   - no board gets worse, and no part leaves its leash or breaks the capacitor rule;
+   - `pic-boost` 0 gets shorter (the block sat too high);
+   - the `camera` draft ends with no open connection. Routing only took it from 2 to 1 and stopped by itself after 8 minutes and 94 tries: +3V3 at U3.7 stays open.
+2. **`camera` and `tof`, 2 seeds each.** 4 drafts from Claude, then the engine arms.
+3. **Blind review:** 4 groups of 3 pictures (Routing only, Wiggle, Engine alone), the same nets highlighted in all three.
+4. **Two new dense boards**, only if step 3 passes. `camera` and `tof` have been used for tuning, so they cannot confirm anything. Separate plan, price and permission.
+
+The spec is the one Claude wrote for each block in Phase 1, so no new spec calls. One change, for all arms: on `camera`, C9 and C10 belong to U1.E8 and U1.C12, as Claude's critic found in Phase 1. Without an owner the engine alone would let them drift, which would be unfair to it. The hand-written spec scores all arms, as before.
+
+## 4. What counts as passing
+
+- **Finished:** Wiggle ends with no open connection and no added error on at least 3 of 4, and never has more of either than Routing only.
+- **Wiggle against Routing only:** the reviewer prefers it or sees no difference in at least 3 of 4.
+- **Wiggle against Engine alone:** the reviewer prefers it in at least 3 of 4, with no more open connections or errors.
+- **Price:** at most $2 per draft on average.
+
+If Wiggle is not better than Routing only, Routing only is kept, because it is simpler. Four pairs are a small sample: a pass leads to step 4, not to a conclusion.
+
+## 5. Price and time
+
+Per draft, from what the turns of the `camera` smoke test cost:
+
+| Requests | List price |
+|---|---|
+| 8 (Phase 2 average: 8.3) | $0.71 |
+| 12 | $1.06 |
+| 20 | $1.78 |
+| 30 (the limit) | $2.77 |
+
+- **4 drafts:** $4 to $7 expected, $11 if every draft uses all 30 requests.
+- **Hard cap:** 125 requests and $12, in a new ledger, `runs/p3/calls.jsonl`.
+- **Everything else:** no Claude calls.
+
+| Step | Machine time |
+|---|---|
+| 1. Wiggle on the 7 drafts | about 45 minutes |
+| 2. Drafts, two at a time | about 30 to 45 minutes |
+| 2. Routing only and Wiggle, 8 runs, three at a time | about 45 minutes |
+| 2. Engine alone, 4 runs, three at a time | about 90 minutes |
+
+## 6. Permission needed
+
+- **Now:** step 1, which sends nothing.
+- **Before step 2:** sending the facts and pictures of `camera` and `tof` to Claude, within 125 requests and $12 list price.
