@@ -25,7 +25,7 @@ from .stitch import stitch
 
 DRAFT_S, CLEAN_S, ENGINE_S, ENGINE_RUNS = 2700, 900, 900, 3
 FIX_TURNS, FIX_S, FIX_CLEAN_S = 8, 900, 300
-REVIEW_STARTS_FIXES = True   # False: Tier 2 is only reported, and Tier 1 alone starts a fix
+REVIEW_STARTS_FIXES = False   # Tier 2 is only reported: on 8 ranked boards it named real flaws, but asked for a fix on all 4 the user had chosen (PHASE4_PLAN.md, section 5). A fault of Tier 1 or --fix starts a fix
 WORDS = Path(__file__).resolve().parent.parent / "private_words.txt"   # one a line, never committed: names, customers, products
 PRIVATE = re.compile(r"/home/|/Users/|[A-Za-z]:\\Users|[\w.+-]+@[\w-]+\.\w+")
 OPTIONS = ("ics", "stay", "parts", "unlock", "engine_only")   # what makes it another job
@@ -262,7 +262,11 @@ class Job:
             if not review.exists():
                 review.write_text(json.dumps(self.evaluate(board, ask=not self.engine_only), indent=1))
             first = json.loads(review.read_text())
-            self.say(f"evaluation: {'; '.join(reviewer.found(first['faults'])) or 'no faults'}" + (f". Reviewer: {first['review']['verdict']}. {first['review']['seen']}" if first["review"] else ""))
+            self.say(f"evaluation: {'; '.join(reviewer.found(first['faults'])) or 'no faults'}" + (f". The reviewer: {first['review']['seen']}" if first["review"] else ""))
+            for i in first["review"]["issues"] if first["review"] else []:
+                self.say(f"  it would change {', '.join([*i['parts'], *i['nets']])}: {i['wrong']} {i['fix']}")
+            if first["review"] and first["review"]["issues"] and not REVIEW_STARTS_FIXES and not fix:
+                self.say("  none of this starts a fix by itself. For one: --fix \"what to change\"")
             if not self.engine_only:
                 board, todo = self.rework(board, first["todo"], fix)
             for x in todo:
@@ -358,7 +362,7 @@ class Job:
             self.say(f"""
 NOTHING WAS SENT. The above is the message of the first request, word for word. Privacy check passed: no path, no e-mail address, and none of the {len(private_words())} words in {WORDS.name}.
 
-Goes out: references, values, part numbers, footprints and net names of {len(self.facts['movable']) + len(self.facts['fixed'])} parts; positions of the parts that stay; then, for the draft, positions of the parts that move and pictures of the area, which also show other parts, pads and tracks there.
+Goes out: references, values, part numbers, footprints and net names of {len(self.facts['movable']) + len(self.facts['fixed'])} parts; positions of the parts that stay; how far apart parts are drawn in the schematic; then, for the draft, positions of the parts that move and pictures of the area, which also show other parts, pads and tracks there.
 Stays here: schematics, title block, file names, the rest of the project.
 Files, to read what each request looks like (2 and 3 with a rule-made spec in place of Claude's):""")
             for p in files:

@@ -3,6 +3,8 @@
     p5_review.py show      free: writes the 8 requests to runs/p5/review and checks them for anything private
     p5_review.py ask       sends them, three at a time: needs the user's permission. Boards that have an answer are skipped
     p5_review.py table     the verdicts against the key
+    p5_review.py pairs     the comparison of two boards, which decides whether a fix is kept: the three pairs with equal faults, each in both orders, out of the same budget.
+                           Written down before it ran: it is good enough if it picks the user's board at least 5 times of 6, and never the other one in both orders
 """
 import json, sys
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +55,20 @@ def ask(board):
     return f"{name(*board)}: {json.loads(p.read_text())['tier2']['verdict']}"
 
 
+def pair(job):
+    t, k, chosen = job   # the letter of the board the user chose
+    p = OUT / f"pair-{t}-s{k}-{chosen}.json"
+    if not p.exists():
+        start, f = p3_arms.look(t)
+        first, spec = drc(board_file(start)), p3_arms.spec(t, k)
+        other, liked = (p3_arms.place(t, k, a) / "best" for a in ("engine", "routing"))
+        both = {who: reviewer.faults(folder, spec, start, first) for who, folder in (("before", other), ("after", liked))}
+        r = reviewer.compare(manager.Frontier(OUT / "calls.jsonl", CALLS, max_usd=USD, guard=pipeline.guard), other, liked, spec, f, first, both, draw=lambda: float(chosen == "X"), pair=f"{t}-s{k}-{chosen}")
+        p.write_text(json.dumps(r, indent=1))
+    r = json.loads(p.read_text())
+    return f"{t} s{k}, the user's board is {chosen}: it says {r['said']}. {r['why']}"
+
+
 def table():
     passed = caught = 0
     for t, k, a in BOARDS:
@@ -74,5 +90,6 @@ if __name__ == "__main__":
         table()
     else:
         with ThreadPoolExecutor(3) as pool:
-            for line in pool.map({"show": show, "ask": ask}[sys.argv[1]], BOARDS):
+            jobs = [(t, k, x) for x, y in ("XY", "YX") for t, k, x in (("protector", 0, x), ("protector", 1, y), ("nrf-core", 0, x))] if sys.argv[1] == "pairs" else BOARDS
+            for line in pool.map({"show": show, "ask": ask, "pairs": pair}[sys.argv[1]], jobs):
                 print(line, flush=True)

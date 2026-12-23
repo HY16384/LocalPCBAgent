@@ -1,0 +1,220 @@
+# Phase 4: one command for the new default, and a first private board
+
+Status: design approved on 2026-12-24, built as `python -m pcb_agent`. Nothing of the drone board has gone to Claude.
+
+## 1. The command
+
+```
+python -m pcb_agent BOARD_FOLDER --ics U4 --out runs/my-block --dry-run
+python -m pcb_agent BOARD_FOLDER --ics U4 --out runs/my-block --max-calls 60 --max-usd 5
+```
+
+| Option | Meaning |
+|---|---|
+| `--ics`, `--stay` | the chips to place, and chips the block is built around that stay. One of the two is required |
+| `--parts` | exactly these small parts move. Without it Claude chooses them |
+| `--dry-run` | free: prints everything step 3 lists, then stops |
+| `--unlock NET,…` | lets these nets be rerouted although some of their tracks are locked in KiCad. In the working copy only. Without it such a net is refused and named |
+| `--max-calls`, `--max-usd` | caps of this output folder, over all its runs. Default 60 and $5 |
+| `--rounds` | fix rounds, 0 to 2. Default 1 |
+| `--pause-before-stitch` | stop after the evaluation, for you to look. Run the command again to go on |
+| `--fix "TEXT"` | your own finding: starts one fix round with it, whatever the reviewer said |
+| `--engine-only` | no Claude at all: rule-made spec, 45 minutes of engine, Tier 1, stitch |
+
+The source project is never written to. The command starts from the board as it stands. Without `--engine-only` a failing Claude login or a reached cap stops the run; it does not switch to the engine by itself, because that is a different result and 45 more minutes.
+
+## 2. Stages
+
+| Stage | Folder | What happens | Calls | Time |
+|---|---|---|---|---|
+| Spec | `spec.json` | as in step 4 | 1 to 4 | 1 min |
+| Draft | `draft/` | Claude edits, up to 30 requests or 45 minutes | up to 30 | 16 to 30 min |
+| Cleanup | `routed/` | reroutes for up to 15 minutes, no part moves | 0 | 15 min |
+| Evaluate | `routed/review.json` | Tier 1, then Tier 2 | 0, then 1 (2 if the first answer is refused) | 1 min |
+| Fix, only if needed | `refined/1/`, `refined/2/` | up to 8 requests on the named parts and nets, 5 minutes of cleanup, evaluate again | up to 8, plus 1 or 2 | 10 to 15 min |
+| Stitch | `stitched/` | joins open pours; then a last DRC against the start | 0 | 1 min |
+
+- **Each stage is kept**, with a `done.json` written last. Running the command again skips finished stages, so no Claude call is paid for twice. The output folder remembers the input board and options by their hash, and a run with other ones is refused.
+- **A draft cut off** by a limit or the network keeps its best board. The next run starts a new draft from that board, since a conversation cannot be reopened.
+- **To reroute later,** start from `routed/` or `refined/`, never from `stitched/`.
+- **Reused:** `manager` (spec), `direct` (draft and fix), `p2_cleanup.adjust` (moves into `pcb_agent`), `critic.report` and `critic.pictures`, `render` with far pads hollow, `stitch`. New: the command, Tier 1, the review request, and the rule for keeping a fix.
+
+## 3. Before anything is sent
+
+`--dry-run` prints and saves in `sent/`:
+
+- the exact facts and request of the spec, character for character;
+- the first pictures. They show parts, pads and tracks of the block's surroundings, also those of parts outside the block;
+- the privacy check: paths and e-mail addresses, as today, plus the words in a git-ignored file `private_words.txt` (names, customer, product). A hit refuses the run;
+- a list of what goes out: references, values, footprints, net names and positions of fixed parts. Not sent: schematics, title block, the rest of the project.
+
+The brief of the draft contains Claude's own spec, so it cannot be shown before the spec call. The same check runs on it, and on every later request, before sending.
+
+## 4. Tier 1: faults, without Claude
+
+Counted from the start board, as in step 4.
+
+| Finding | Limit | Effect |
+|---|---|---|
+| Open signal net in the block | any | fix |
+| DRC error added | any | fix |
+| Rule of the spec broken | any that the start did not have, or that got worse | fix |
+| Capacitor far from the pin it serves | over 8 mm | fix |
+| | 5 to 8 mm | told to the reviewer, no fault by itself |
+| Open pour | any | left to stitching |
+
+The capacitor limits come from the 16 boards you ranked. The best-ranked ones have up to 6.3 mm (C15 on `nrf-core`), so a limit of 5 mm would send a board you chose to a paid fix. None of them is over 8 mm; one of the beaten ones is.
+
+## 5. Tier 2: a fresh look
+
+One request without history. It gets the facts, the spec, Tier 1's findings and the pictures, but not that Claude drew the board. It answers:
+
+```
+verdict: pass or fix
+issues (at most 3): kind, parts, nets, what is wrong, what to do
+```
+
+- **Kinds:** `stranded_part`, `blocked_corridor`, `long_detour`, `cap_far_from_pin`, `other`. They follow your ranking notes: R9 in the CHG/DSG corridor, R15 far from U4, C19 away from DEC1.
+- **An issue must name parts and nets of the block,** or it is dropped. A `fix` without a usable issue counts as a pass.
+- **Doubt means pass,** and the prompt says so: a fix costs money and can spoil a good board.
+
+**Checking the reviewer first** (planned before the test; the result is below): it is the same model that drew the board, so its verdict is not proven. I propose one test before relying on it: the 8 finished boards of step 4, which you have ranked, with your notes as the answer key. About 8 requests and $1. It should pass most of the 4 you chose and find at least C19 (`nrf-core` 0) and the open `U5-XC1` on the beaten ones. If it does not, Tier 2 only reports and does not start fixes.
+
+**Result (14 of 16 requests, $1.96 of $2; code frozen as `44d9271` before the first request; details in `runs/p5/review`):**
+
+| Question | Needed | Result |
+|---|---|---|
+| Verdict: passes the boards you chose | 3 of 4 | **0 of 4** |
+| Verdict: finds a flaw from your notes on the beaten ones | | 3 of 4. `C19` on `nrf-core` 0, `R15`/`C21` and the `U4-VC3` loop on `protector` 0, the open `U5-XC1` on `nrf-core` 1. It passed `protector` 1 and called `AVDD` to `R23` harmless |
+| Comparison of two boards: picks yours, three pairs in both orders | 5 of 6, never wrong in both orders | **5 of 6**, wrong once on `protector` 0 |
+
+- **The verdict fails,** so Tier 2 only reports. It asks for a fix on almost every board, good or bad.
+- **Its remarks are good.** On the boards you chose it named the blemishes you noted yourself: `R9` in the CHG/DSG corridor, `R15` far east, `C15`/`C16`/`C17` stacked. The command prints them, and you can hand one back with `--fix "..."`.
+- **The comparison passes** and keeps its job after a fix.
+- I did not reword the prompt and try again on the same 8 boards: that would fit it to the answers. A new wording needs boards it has not seen.
+- The kinds of issue in the prompt came from the same notes, so even this result is a little flattering.
+
+**So a fix now starts** from a Tier 1 fault or from your `--fix`. One line in `pcb_agent/pipeline.py` (`REVIEW_STARTS_FIXES`) turns the reviewer's own fixes on.
+
+## 6. Which board is kept after a fix
+
+Today the harness keeps the lowest score, and that includes track length. A tidier but longer board would be thrown away. For the fix round only:
+
+1. **Faults decide first.** A board with more added errors, open signals or broken rules than before the fix is refused.
+2. **With equal faults the newest board is kept,** not the cheapest.
+3. **Then one comparison:** the reviewer of the next evaluation sees the boards before and after, as X and Y in random order, and says which is better. Only if it prefers the new one is that kept. The score is reported but has no vote.
+
+As built: a fix with fewer faults is kept without a comparison. Your own `--fix` is kept unless it adds a fault, because nobody else should overrule it. A refused fix ends the rounds, stays in `refined/N` to look at, and stitching gets the board from before it; a test checks that byte for byte.
+
+The cleanup may go on using the score, because it moves no part.
+
+## 7. Price
+
+From the ledgers of Phase 2 and step 4. The reviewer's figure is that of the 9 critic calls of Phase 2, which sent similar pictures; it is a little above your $0.05 to $0.10.
+
+| | Requests | List price |
+|---|---|---|
+| Spec and draft | about 28 | $1.71 to $2.15 |
+| First review | 1 | $0.12 (measured) |
+| Each fix round: 8 requests and a comparison of two boards ($0.17, measured) | about 9 | $0.60 to $0.90 |
+| **A run without a fix** | **about 29** | **about $2** |
+| **A run with one fix** | **about 38** | **about $3** |
+
+A run takes 35 to 50 minutes, and 10 to 15 more for each fix round.
+
+## 8. The drone board: `Drone-Hardware/power`
+
+Looked at read-only; every test ran on scratch copies. Nothing was sent to Claude.
+
+**The board:** 38 x 38 mm, 6 layers, 278 parts on both sides, fully routed. One DRC error exists already (`hole_clearance`) and is not held against us. One DRC takes 5 s.
+
+**Locked copper:** 479 of 3177 pieces on 79 nets. As you decided, a test unlocks the nets it needs, on the copy only.
+
+**The rules in `power.kicad_dru`.** The project settings ask for 0.2 mm between holes, this file for 0.5 mm between different nets. Our router took the settings and added 1 to 4 `hole_to_hole` errors on the motor blocks. Fixed: the command reads the file, and the block below routes without an added error. The other rules you asked about were checked in the router's own report on this board:
+
+| Rule | Router |
+|---|---|
+| `hole_clearance` (all four) | followed, by the file's values |
+| `clearance` for SMD pads, pads, vias and tracks | followed. Looser ones are held at the net class's value: stricter, never an error |
+| `edge_clearance`, track width, via size and drill | followed |
+| `hole_to_hole` | ignored until now, fixed |
+| Annular ring | reported by the router as met |
+| Thermal gap and spokes, text sizes | not the router's job; KiCad's DRC checks them |
+
+**Blocks tried.** The rule is the usual one: our router must be able to finish your own placement.
+
+| Block | Result |
+|---|---|
+| Trip circuit U51 | 2 signals and a ground connection open, one error added; tested before the hole rule was found, not repeated |
+| Regulator and sense amplifier U2, U404 | `VANA_5V` stays open at the connector J1 |
+| Motor 1 driver U101 with all 13 small parts | 7 open (5 with the 0.5 mm rule, tried without the gate resistors) |
+| The same, U101 stays | 3 open: `GVDD`, `GLB`, `BSTC`. Your `GVDD` uses a via inside pad 4 of U101, and our router did not make that connection even on its own |
+| Phases A and B with both low-side resistors | 2 to 4 open, depending on the order (four tried); 10 minutes of cleanup did not help |
+| **Phases A and B without R122** | **nothing open, no error added, 104 mm against your 99** |
+| Sense amplifier U104 and 4 parts | passes, but too easy to show anything |
+
+**Proposed block: the gate drive of motor 1, phases A and B.**
+
+- **Moves:** C110 and C120 (bootstrap), R110, R120 and R112 (gate resistors), R102 (dead time). Four are on the back, two on the front. **U101 and the MOSFETs stay.**
+- **Nets:** 9, of which 4 have locked tracks to unlock on the copy: `BSTB`, `Net-(Q101-HSG)`, `Net-(Q101-LSG)`, `Net-(Q102-HSG)`, 17 pieces in all.
+- **Pours it touches:** `SWA`, `SWB` and `GND`. None is redrawn; an opened one is left to stitching.
+- **Scattered start:** built, no added error, 3 open connections and 24 crossings, against 11 on your board.
+- **The other three motor cells are thinned out in it.** All four cells have exactly the same layout, so the answer for motor 1 stands three more times in the board file, and bare Claude could simply copy it. In the start, cells 2 to 4 have lost the 18 parts that match our six, and the tracks of their 9 nets each. All three arms get this same start. On a real job, copying the neighbouring cell would of course be the right thing to do.
+- **Limits of this test:** it is small, 6 parts, and tests a corridor more than a placement. If it succeeds, motor cells 2 to 4 no longer match cell 1, so the result is a test and not a change to adopt.
+
+**What would be sent:**
+
+- **Full command:** 8,460 characters of facts for the spec: references, values, part numbers, net names, how far apart parts are drawn in the schematic, and positions of the 52 parts that stay. Then pictures of the block's surroundings. Checked: no path, name, e-mail address or project name. Part and net names do show that it is a motor driver. The dry run is in `runs/p5/drone/full/sent`.
+- **Bare Claude: possibly everything in its folder.** It reads files itself, so any part of the whole 278-part board and its schematics may go out. I searched them too: none of your names, no path, no e-mail address, an empty title block.
+- **Engine alone:** nothing.
+
+**Memory:** if the board is public, Claude may have seen it. The result is therefore also compared with your own placement: parts landing on your exact spots would point to memory. One block cannot prove it either way.
+
+**Three arms, one scattered start:**
+
+| Arm | What it is | Claude |
+|---|---|---|
+| Full command | sections 1 to 6 | up to 60 requests, $5 |
+| **Bare Claude** | Claude Code edits the board file itself, with `kicad-cli` DRC as its only check | up to 60 requests, $5 |
+| Engine alone | `--engine-only` | none |
+
+**Bare Claude, set up:**
+
+- **Same** model and effort (`claude-opus-5-6`, medium), same start board, same caps, at most 90 minutes.
+- **Tools:** Claude Code's own `Bash`, `Read`, `Edit` and `Write`, in a folder with only the start board, its schematics and project files. No facts sheet, spec, pictures, score, cleanup or stitching.
+- **Walled in** (`scripts/confined.py`, uses the kernel's Landlock): its shell sees system programs and that folder. Tested without Claude: your drone project, this project and KiCad's Python library cannot be read, and `kicad-cli` finds the same errors as outside.
+- **Two limits of the wall:** it does not block the network, so I search the log for downloads; a lookup of the board voids the run. And whether Claude Code really sends its shell through the wall can only be seen with a request, so the first one is a check on an empty folder, about $0.05, counted in the cap.
+- **The result** is the file as it stands at the end. If a cap ends the run, that is the result too; the task says so.
+- **The task it gets:** "Place and route part of `power.kicad_pcb`, a 6-layer board. Move only C110, C120, R102, R110, R112 and R120, each staying on its side. Reroute only the nets [the 9 nets]. Change nothing else. The parts now stand scattered. Put each beside the pins it serves, with short direct tracks and few vias, following the design rules in the project files. Finished means: every connection of these nets made and no DRC error that is not there now. Check with `kicad-cli pcb drc --refill-zones --severity-all`; use no other program for boards. The file as you leave it is the result. You have 60 requests and $5."
+
+**How it is judged:** by one hand-written spec for all three. First faults: open connections, added errors, and for bare Claude anything changed outside the block. Then your blind ranking of the three boards as X, Y and Z, without your original among them.
+
+- **The full command is worth its price** if it finishes without faults and you prefer it to both others.
+- **If bare Claude finishes and you like it as much,** the engine adds little on such a block, and we should know that.
+- One block and one run each: a hint, not a proof.
+
+**Cost and time:**
+
+| | Expected | At most |
+|---|---|---|
+| Full command | $2 to $3, 35 to 65 min | $5, 60 requests |
+| Bare Claude | not measured before; may well reach the cap | $5, 60 requests |
+| Engine alone | $0, 45 to 50 min | |
+| **Together** | **$4 to $8, about 90 min side by side** | **$10, 120 requests** |
+
+A cap stops new requests, so the last one can end a few cents above it.
+
+## 9. Steps
+
+1. **Build, no Claude calls** (done). The stages, Tier 1, resuming and `--dry-run`, `--unlock`, and the hole spacing of a `.kicad_dru`, with tests on a stand-in for Claude. Then `--engine-only` for real on a small known block.
+2. **Check the reviewer** on the 8 ranked boards (done, section 5).
+3. **Dry run on the drone board** (done, waiting for you). You read what would be sent.
+4. **The test run** of the three arms, after your go. The script for bare Claude is written then.
+5. **Results** into this file. No pushes.
+
+## 10. Permission
+
+- **Given on 2026-12-24:** the design in sections 1 to 6, and the reviewer check on the 8 step 4 boards within 16 requests and $2.
+- **Needed:** sending the drone block to Claude, after you have read the dry run: 60 requests and $5 for the full command, and the same for bare Claude. For bare Claude this includes letting it use tools, inside the wall, and letting it read the whole board.
+
+**One question:** is the GitHub repository `Drone-Hardware` public?

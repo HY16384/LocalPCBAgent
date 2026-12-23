@@ -62,7 +62,7 @@ class PipelineTest(unittest.TestCase):
             return dict(before=0, after=0, vias=[], tracks=0, left=[])
         talk = lambda *_, **k: types.SimpleNamespace(frontier=types.SimpleNamespace(model="m"), close=lambda: None)
         for obj, name, new in ((pipeline, "Harness", Harness), (pipeline, "cleanup", cleanup), (pipeline, "stitch", join), (pipeline, "drc", drc), (reviewer, "drc", drc),
-                               (pipeline.manager, "Talk", talk), (pipeline, "WORDS", self.dir.parent / "words.txt")):
+                               (pipeline.manager, "Talk", talk), (pipeline, "REVIEW_STARTS_FIXES", True), (pipeline, "WORDS", self.dir.parent / "words.txt")):
             p = mock.patch.object(obj, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -140,10 +140,17 @@ class PipelineTest(unittest.TestCase):
             self.assertEqual(self.drawn(), ["draft", "a", "b"][:rounds + 1])
 
     def test_a_reviewer_that_only_reports_starts_no_fix(self):
-        self.edits = ["draft"]
+        """As it is by default. A fault of Tier 1 still starts one, without the reviewer's wishes."""
         with mock.patch.object(pipeline, "REVIEW_STARTS_FIXES", False):
+            self.edits = ["draft"]
             self.job(ANSWER, FIX).run()
-        self.assertEqual(self.drawn(), ["draft"])
+            self.assertEqual(self.drawn(), ["draft"])
+            self.assertTrue(any("it would change R1, FB" in s for s in self.said))
+            shutil.rmtree(self.out)
+            self.edits = ["open:FB", lambda t: t.replace("open:FB", "closed")]
+            self.job(ANSWER, FIX).run()
+            self.assertEqual(self.drawn(), ["closed"])
+            self.assertEqual(len(json.loads((self.out / "refined/1/ask.json").read_text())["todo"]), 1)
 
     # --- stopping and going on ---
 
