@@ -26,6 +26,18 @@ def sexpr(text):
     return stack[0][0]
 
 
+def unlock(pcb, nets):
+    """Take the lock off every track and via of these nets in the board file: how many there were."""
+    b = Board(pcb)
+    if unknown := [n for n in nets if n not in b.pads]:
+        raise ValueError(f"no such nets on the board: {unknown}")
+    text, held = b.text, [c for c in b.copper if c.locked and c.net in nets]
+    for (a, z) in sorted((c.span for c in held), reverse=True):
+        text = text[:a] + re.sub(r"\s*\(locked yes\)", "", text[a:z]) + text[z:]
+    Path(pcb).write_text(text)
+    return len(held)
+
+
 def kids(node, name):
     return [c for c in node if isinstance(c, list) and c and c[0] == name]
 

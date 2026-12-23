@@ -39,9 +39,10 @@ def _schematic(folder):
     return at
 
 
-def facts(folder, seeds, stay=()):
+def facts(folder, seeds, stay=(), parts=()):
     """What the board says about the block around the ICs in `seeds`, as plain data without the position of any part that may move.
-    The ICs in `stay` belong to the block too but do not move: small parts that serve them may join, and their pins are listed."""
+    The ICs in `stay` belong to the block too but do not move: small parts that serve them may join, and their pins are listed.
+    `parts`: the block is the seeds and exactly these; without it the model chooses."""
     pcb = board_file(folder)
     b, classes, drawn = Board(pcb), Classes(pcb), _schematic(folder)
     pads = collections.defaultdict(list)
@@ -56,6 +57,8 @@ def facts(folder, seeds, stay=()):
     first = {r for r in small if nets_of(r) & near}
     near |= {n for r in first for n in nets_of(r) if len(b.pads[n]) <= RAIL_PADS or r[0] in "LF"}   # one signal further, such as the far half of a divider, or the rail a converter makes behind its inductor
     movable = [*seeds, *sorted(first | {r for r in small if nets_of(r) & near}, key=_natural)]
+    if bad := [r for r in parts if r not in movable]:
+        raise ValueError(f"these parts are locked, are no small two-pin parts or share no net with the block's ICs: {bad}")
     nets = sorted({n for r in movable for n in nets_of(r) if len(b.pads[n]) > 1})
     every = Spec(Scope(None, None))
     power, pairs = set(every.undecided(b, classes)), [p for p in every.undecided_pairs(b) if set(p) & set(nets)]
@@ -78,7 +81,7 @@ def facts(folder, seeds, stay=()):
         fixed={r: dict(value=b.values[r], footprint=b.kinds[r].rpartition(":")[2], at=[round(v, 1) for v in b.poses[r][:2]], side=part(r)["side"], **({"pins": part(r)["pins"]} if r in stay else {})) for r in fixed},
         nets={n: dict(pads=sorted((f"{p.ref}.{p.name}" for p in b.pads[n]), key=_natural), track_mm=classes.width(n), clearance_mm=classes.clearance(n), power=n in power,
                       pour=sorted({l for m, layers, _ in b.pours if m == n for l in layers}), locked=sum(c.locked for c in b.copper if c.net == n)) for n in nets},
-        pairs=[list(p) for p in pairs], **({"stay": list(stay)} if stay else {}))
+        pairs=[list(p) for p in pairs], **({"stay": list(stay)} if stay else {}), **({"parts": [*seeds, *(r for r in parts if r not in seeds)]} if parts else {}))
 
 
 def _natural(s):
@@ -105,8 +108,9 @@ def text(f):
         return f"{n} ({len(v['pads'])} pads, {', '.join(notes)}): {' '.join(v['pads'][:SHOWN])}{more}"
 
     stay = f" Built around {', '.join(f['stay'])}, which stays: small parts that serve it may join the block, it may not itself." if f.get("stay") else ""
+    stay += f" The parts are chosen already: allowed_refs must be exactly {', '.join(f['parts'])}." if f.get("parts") else ""
     return "\n".join([
-        f"Block seeds: {', '.join(f['seeds'])}.{stay} Ground net: {f['ground']}. Minimum track {f['min_track_mm']} mm, default {f['default_track_mm']} mm.",
+        f"Block seeds: {', '.join(f['seeds']) or 'none'}.{stay} Ground net: {f['ground']}. Minimum track {f['min_track_mm']} mm, default {f['default_track_mm']} mm.",
         "\nPARTS THAT MAY JOIN THE BLOCK (the number after a part drawn beside it is their distance on the schematic sheet)", *(part(r, p) for r, p in f["movable"].items()),
         "\nPARTS THAT STAY", *(f"{r} {p['value']} [{p['footprint']}, {p['side']}] at {p['at'][0]}, {p['at'][1]}" + (": " + nets(p) if "pins" in p else "") for r, p in f["fixed"].items()),
         "\nNETS", *(net(n, v) for n, v in f["nets"].items()),
@@ -187,7 +191,7 @@ def build(answer, folder, f, refs=None):
     around = lambda pts, mm: [round(end(p[i] for p in pts) + d * mm, 1) for end, d in ((min, -1), (max, 1)) for i in (0, 1)]
     place = around(corners, PLACE_MM)
     reach = [(p.x, p.y) for n in nets for p in b.pads[n]]
-    spec = dict(version=1, goal=f"Place and route {', '.join(f['seeds'])} with their small parts: short direct traces, few vias, tidy rows.", cleanliness=True,
+    spec = dict(version=1, goal=f"Place and route {', '.join(f['seeds']) + ' with their small parts' if f['seeds'] else 'the small parts of ' + ', '.join(f['stay'])}: short direct traces, few vias, tidy rows.", cleanliness=True,
                 scope=dict(allowed_refs=refs, allowed_nets=nets, place_bbox=place,
                            allowed_bbox=to_edge(b, around([*reach, place[:2], place[2:]], ROUTE_MM + RAIL_MM * any(len(b.pads[n]) > RAIL_PADS for n in nets)))),
                 hard_constraints=hard, route_first=first, decouple=owners)
@@ -207,7 +211,7 @@ def rule(f):
     for n, v in f["nets"].items():
         for ref, _, pin in (p.rpartition(".") for p in v["pads"]):
             pins[ref][n].append(pin)
-    refs, owners = list(f["seeds"]), []
+    refs, owners, core = list(f["seeds"]), [], {*f["seeds"], *f.get("stay", ())}
     big = {r for r in pins if r in f["seeds"] or r in f["fixed"] and not MOVABLE.fullmatch(r)}
     capped = {n for r, p in f["movable"].items() if r[0] == "C" and f["ground"] in p["pins"].values() for n in p["pins"].values()}
     supplies = {n for n in capped if n in f["nets"] and f["nets"][n]["power"]}   # a name alone is no proof: /MISO_1V8 is a signal
@@ -217,8 +221,8 @@ def rule(f):
             continue
         shared = {o: (sum(not rail(n) for n in both), len(both)) for o in big if (both := {*p["pins"].values()} & {*pins[o]})}
         tied = sorted((o for o in shared if shared[o] == max(shared.values())), key=_natural)
-        owner = next((o for o, _ in p.get("drawn_beside", []) if o in tied), None) or (tied[0] if tied and (len(tied) == 1 or {*tied} <= {*f["seeds"]}) else None)
-        if owner not in f["seeds"]:
+        owner = next((o for o, _ in p.get("drawn_beside", []) if o in tied), None) or (tied[0] if tied and (len(tied) == 1 or {*tied} <= core) else None)
+        if owner not in core:
             continue
         refs.append(r)
         if r[0] == "C" and (supply := supplies & {*p["pins"].values()}) and f["ground"] in p["pins"].values():
@@ -258,6 +262,10 @@ class CapReached(Exception):
     pass
 
 
+class Failed(RuntimeError):
+    """No login, no network, a usage limit, or a session that had tools: another call would fare no better."""
+
+
 def _env():
     """The environment without the session this may run inside."""
     return {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}
@@ -276,7 +284,8 @@ class Frontier:
     """Asks through headless Claude Code (`claude -p`) on the user's own login: no tools, and a new process in an empty folder with every customization off,
     so nothing but the prompt reaches the model. Every call is in the ledger file before it starts, and none starts once the ledger holds max_calls."""
 
-    def __init__(self, ledger, max_calls, model=MODEL, effort=EFFORT, run=subprocess.run, max_usd=math.inf):
+    def __init__(self, ledger, max_calls, model=MODEL, effort=EFFORT, run=subprocess.run, max_usd=math.inf, guard=lambda *texts: None):
+        self.guard = guard   # called with every text before it is sent; it raises if something in it is private
         self.ledger, self.max_calls, self.model, self.effort, self.run, self.max_usd = Path(ledger), max_calls, model, effort, run, max_usd
 
     def calls(self):
@@ -316,15 +325,16 @@ class Frontier:
         self._log(type="reply", n=n, tools=start.get("tools"), mcp=[m["name"] for m in start.get("mcp_servers") or []], models=models, turns=end.get("num_turns"), usage=end.get("usage"),
                   list_price_usd=price and round(price - usd, 6), session_usd=price, s=round((end.get("duration_ms") or 0) / 1000, 1), error=end.get("is_error", True), text=end.get("result"), stderr=stderr[-500:])
         if not end or end.get("is_error"):   # login, limit or network trouble: the next call would only be wasted too
-            raise RuntimeError(f"claude -p failed: {end.get('result') or stderr[-500:]}")
+            raise Failed(f"claude -p failed: {end.get('result') or stderr[-500:]}")
         if start.get("tools") or start.get("mcp_servers"):
-            raise RuntimeError(f"the session had tools: {start.get('tools')} {start.get('mcp_servers')}")
+            raise Failed(f"the session had tools: {start.get('tools')} {start.get('mcp_servers')}")
         if models != [self.model]:
             raise NoAnswer(f"answered by {models}")
         return end["result"]
 
     def ask(self, system, content, schema, images=(), **note):
         """The model's answer, checked against `schema`. `images`: PNG files, shown after the text. They go inline, because without tools it can open no file."""
+        self.guard(system, content)
         n = self._begin(**note)
         # --json-schema would hand the model a tool and let it take several turns, so the schema goes into the prompt and is checked here
         system += "\n\nReply with one JSON object that fits this schema, and nothing else:\n" + json.dumps(schema)
@@ -354,7 +364,7 @@ class Frontier:
                 tries.append(dict(error=str(e)))
                 continue
             try:
-                spec = build(answer, folder, f)
+                spec = build(answer, folder, f, f.get("parts"))
                 return answer, spec, [*tries, dict(answer=answer)]
             except ValueError as e:
                 tries.append(dict(answer=answer, error=str(e)))
@@ -366,11 +376,13 @@ class Talk:
     """One open conversation over `claude -p`, for a model that keeps its history. Every message is a call in the ledger of `frontier`. No tools either."""
 
     def __init__(self, frontier, system, popen=subprocess.Popen, **note):
+        frontier.guard(system)
         self.frontier, self.note, self.usd = frontier, note, 0
         self.empty, self.err = tempfile.TemporaryDirectory(), tempfile.TemporaryFile("w+")
         self.p = popen(frontier._command(system, True), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True, cwd=self.empty.name, env=_env())
 
     def say(self, blocks):
+        self.frontier.guard(*(b["text"] for b in blocks if b["type"] == "text"))
         n, rows = self.frontier._begin(**self.note), []
         late = threading.Timer(TIMEOUT_S, self.p.kill)
         late.start()

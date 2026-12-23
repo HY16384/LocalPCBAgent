@@ -229,6 +229,17 @@ def _touch(a, b, where=lambda q, layer: True):
     return any(where(*m) for m in _meet(a, b))
 
 
+def hole_gap(dru):
+    """The largest distance between two holes that a .kicad_dru asks for, in mm; 0 if it says nothing. KRT follows the file's other rules, but takes this
+    one from the project settings. It gets one value for all, so a rule for some nets only holds for every via: stricter than needed, never a new error."""
+    text, mm = re.sub(r"^\s*#.*", "", dru, flags=re.M), {"mm": 1, "um": .001, "mil": .0254, "in": 25.4}
+    rules = re.findall(r"\(constraint\s+hole_to_hole\b(?:\s*\((?:opt|max)[^)]*\))*\s*\(min\s+([^)]*)\)", text)
+    try:
+        return max((float(m[1]) * mm[m[2]] for r in rules for m in [re.fullmatch(r'"?([\d.]+)\s*(mm|um|mil|in)"?\s*', r)]), default=0)
+    except TypeError as e:
+        raise ValueError(f"cannot read the hole_to_hole rules of the .kicad_dru: {rules}") from e
+
+
 class Classes:
     """Default track widths from the project's net classes. KiCad treats these as defaults, not minimums."""
 
@@ -245,6 +256,9 @@ class Classes:
         self.default = self.width_of.get("Default")
         rules = ((data.get("board") or {}).get("design_settings") or {}).get("rules", {})
         self.board_min, self.edge = rules.get("min_track_width", 0), rules.get("min_copper_edge_clearance", .2)
+        dru = Path(pcb).with_suffix(".kicad_dru")
+        gap = hole_gap(dru.read_text()) if dru.exists() else 0
+        self.hole_gap = gap if gap > rules.get("min_hole_to_hole", 0) else None   # mm between two holes, where the board's own rules ask for more than its settings
 
     def width(self, net):
         return self._value(net, self.width_of)

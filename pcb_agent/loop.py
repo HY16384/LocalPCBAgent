@@ -27,8 +27,9 @@ class Limits:
 
 
 class Harness:
-    def __init__(self, src, run, limits=None, spec=None, start_drc=None):
-        """`start_drc`: the DRC of the board errors are counted from, when that is not `src` but an earlier one."""
+    def __init__(self, src, run, limits=None, spec=None, start_drc=None, newest=False):
+        """`start_drc`: the DRC of the board errors are counted from, when that is not `src` but an earlier one.
+        `newest`: the result is the latest board with no more faults of any kind, whatever it costs, and a revert takes back the last such edit. For touching up a board whose length is not the point."""
         self.run_dir, self.limits, self.edits = Path(run), limits or Limits(), 0
         if self.run_dir.exists() and any(self.run_dir.iterdir()):
             raise FileExistsError(f"{run} is not empty")
@@ -37,6 +38,7 @@ class Harness:
         self.tools = Tools(self.run_dir / "work", spec)
         self.rules = fingerprint(self.run_dir / "work", boards=False)
         self.results, self.history, self.useless, self.start_drc = [], [], {}, start_drc
+        self.newest = newest
 
     def log(self, **record):
         with open(self.run_dir / "log.jsonl", "a") as f:
@@ -85,6 +87,7 @@ class Harness:
         self.current_score = self.best_score = self.start_score = self.evaluate()
         self.best = self.current = self.snaps.save()
         best_drc = self.tools.known
+        kept = [(self.best, self.best_score, best_drc)]
         self.start_drc = self.start_drc or best_drc
         self.log(type="start", policy=policy.name, **(policy.describe() if hasattr(policy, "describe") else {}), krt_commit=krt.commit(), score=self.start_score, snapshot=self.best,
                  errors=dict(errors(self.tools.known)), limits=dataclasses.asdict(lim), spec=dataclasses.asdict(self.tools.spec),
@@ -111,11 +114,12 @@ class Harness:
                 self.tools.ms.clear()
                 new, found = self.evaluate(), problems(self.tools.known, self.start_drc)
                 spent += self.tools.ms
-                if new < self.best_score:
+                if all(a <= b for a, b in zip(new[:4], self.best_score[:4])) if self.newest else new < self.best_score:
                     verdict, non_improving, stall = "best", 0, 0
                     self.current = self.best = self.snaps.save()
                     self.current_score = self.best_score = new
                     best_drc = self.tools.known
+                    kept.append((self.best, new, best_drc))
                 else:
                     verdict, non_improving, stall = "kept", non_improving + 1, stall + 1
                     self.current, self.current_score = self.snaps.save(), new
@@ -124,6 +128,9 @@ class Harness:
                         self.restore(self.best)
                         self.current, self.current_score, self.tools.known = self.best, self.best_score, best_drc
             elif how == "revert":   # the policy asks for the best board back
+                if self.newest and self.current == self.best and len(kept) > 1:
+                    kept.pop()
+                    self.best, self.best_score, best_drc = kept[-1]
                 verdict, new = "reverted_to_best", None
                 self.restore(self.best)
                 self.current, self.current_score, self.tools.known = self.best, self.best_score, best_drc

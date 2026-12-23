@@ -229,3 +229,6 @@ runs/
 # macOS
 .DS_Store
 ._*
+
+# Names and words that must never be sent to a model (pcb_agent/pipeline.py)
+private_words.txt

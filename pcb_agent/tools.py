@@ -987,6 +987,8 @@ class Tools:
     def _run(self, s, script, *args):
         out = s.out / s.pcb.name
         out.unlink(missing_ok=True)
+        if self.classes.hole_gap and script.startswith("py_router/route"):
+            args += ("--hole-to-hole-clearance", self.classes.hole_gap)
         try:
             rc, secs, log = krt(script, s.pcb, out, *args, timeout=self.krt_timeout)
         except subprocess.TimeoutExpired:

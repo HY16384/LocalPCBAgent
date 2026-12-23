@@ -14,7 +14,7 @@ from pcb_agent import render
 from pcb_agent.board import Board
 from pcb_agent.evaluate import VIA_COST_MM, drc, routing_cost, score
 from pcb_agent.loop import Harness, Limits
-from pcb_agent.policies import Scripted
+from pcb_agent.pipeline import cleanup
 from pcb_agent.project import board_file
 from pcb_agent.spec import Spec
 from pcb_agent.wiggle import Leashed, Wiggle
@@ -39,20 +39,19 @@ def spec(g):
 
 
 def adjust(how, draft, out, spec, start_drc, seed=0):
-    """routing: max_non_improving=1 takes a reroute that does not help back at once, so every step starts from the best board."""
-    policy = Scripted() if how == "routing" else Wiggle(seed, SECONDS)
+    pick = lambda r: {k: r[k] for k in ("stop", "transactions", "start", "best", "seconds")}
+    if how == "routing":
+        return pick(cleanup(draft, out, spec, start_drc, SECONDS))
+    policy = Wiggle(seed, SECONDS)
     limits = Limits(**{**dict(max_non_improving=1, stall_limit=10 ** 6, transactions=10 ** 6), **getattr(policy, "limits", {})}, seconds=SECONDS)
     h = Harness(draft, out, limits, spec, start_drc)
     policy.tools = h.tools
     result = h.run(policy)
-    if how == "wiggle":
-        h.log(type="search", trace=policy.trace)
-        s = Leashed(h.tools, h.tools.scope.allowed_refs, caps=policy.caps)
-        if far := [r for r, mm in s.caps.items() if s.stray({}, r) > mm]:
-            raise SystemExit(f"{out}: {far} left their pins")
-    elif Board(board_file(draft)).poses != Board(board_file(out / "best")).poses:
-        raise SystemExit(f"{out}: a part moved")
-    return {k: result[k] for k in ("stop", "transactions", "start", "best", "seconds")}
+    h.log(type="search", trace=policy.trace)
+    s = Leashed(h.tools, h.tools.scope.allowed_refs, caps=policy.caps)
+    if far := [r for r, mm in s.caps.items() if s.stray({}, r) > mm]:
+        raise SystemExit(f"{out}: {far} left their pins")
+    return pick(result)
 
 
 def run(how, g):
