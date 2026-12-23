@@ -55,6 +55,16 @@ class ManagerTest(unittest.TestCase):
     def facts(self):
         return manager.facts(self.dir, ["U1"])
 
+    def test_a_chip_that_stays_brings_its_small_parts_and_shows_its_pins(self):
+        f = manager.facts(self.dir, ["U1"], ["U2"])
+        self.assertNotIn("U2", f["movable"])
+        self.assertIn("C3", f["movable"])
+        self.assertIn("U2, which stays", manager.text(f))
+        self.assertIn("at 40.0, 10.0: 1/2=+1V2 3=/D 4=GND", manager.text(f))
+        self.assertRaises(ValueError, manager.build, dict(ANSWER, allowed_refs=["U1", "U2"]), self.dir, f)
+        self.assertNotIn("stays:", manager.text(self.facts()))
+        self.assertRaises(ValueError, manager.facts, self.dir, ["U1"], ["U7"])
+
     def test_facts_do_not_depend_on_where_movable_parts_stand(self):
         """A finished board's placement is the designer's answer: neither the model nor the rule may see it, chosen or not."""
         f = self.facts()

@@ -319,6 +319,7 @@ def copper_view(c, shapes, parts, o, copper, layers):
     refs = [r for r in shapes if c.sees(corners(shapes[r][0]))]
     on = lambda p: both(p) or any(l in layers for l in p.layers)
     pad_rgb = lambda p: next((colour[l] for l in p.layers if l in colour), PAD)
+    far = lambda p: o.get("side") and not both(p) and o["side"] not in p.layers   # with `side`, the other side's pads are hollow, so no part seems to stand on them
     pours = collections.defaultdict(set)
     for net, where, pts in b.pours:
         for l in (l for l in layers if l in where or "*.Cu" in where or (l in SIDE and "F&B.Cu" in where)):
@@ -329,7 +330,7 @@ def copper_view(c, shapes, parts, o, copper, layers):
     for r in refs:
         c.poly(corners(shapes[r][0]), outline=MOVE if r in parts else (96, 98, 106), width=3 if r in parts else 1)
     for p in (p for r in refs for p in shapes[r][2] if on(p)):
-        c.poly(corners(p), fill=mix(pad_rgb(p), .55))
+        c.poly(corners(p), **({"outline": mix(pad_rgb(p), .55)} if far(p) else {"fill": mix(pad_rgb(p), .55)}))
 
     def tracks(which, share, least, halo=0, rim=WHITE):
         mine = [t for t in b.copper if which(t.net)]
@@ -350,7 +351,7 @@ def copper_view(c, shapes, parts, o, copper, layers):
     tracks(lambda n: n == target, 1, 5, 3)
     for n, rim in [*((n, rgb) for n, (_, _, rgb) in zip(blockers, TAGS)), (target, WHITE)]:
         for p in filter(on, b.pads[n]):
-            c.poly(corners(p), fill=pad_rgb(p), outline=rim, width=4)
+            c.poly(corners(p), fill=None if far(p) else pad_rgb(p), outline=rim, width=2 if far(p) else 4)
             if both(p):
                 hole(c, p)
     for n in (n for n in o.get("open") or [] if n != target and n in b.pads):

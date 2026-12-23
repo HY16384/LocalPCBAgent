@@ -39,19 +39,20 @@ def _schematic(folder):
     return at
 
 
-def facts(folder, seeds):
-    """What the board says about the block around the ICs in `seeds`, as plain data without the position of any part that may move."""
+def facts(folder, seeds, stay=()):
+    """What the board says about the block around the ICs in `seeds`, as plain data without the position of any part that may move.
+    The ICs in `stay` belong to the block too but do not move: small parts that serve them may join, and their pins are listed."""
     pcb = board_file(folder)
     b, classes, drawn = Board(pcb), Classes(pcb), _schematic(folder)
     pads = collections.defaultdict(list)
     for p in (p for ps in b.pads.values() for p in ps):
         pads[p.ref].append(p)
-    if bad := [s for s in seeds if s not in pads or s in b.locked]:
+    if bad := [s for s in seeds if s not in pads or s in b.locked] + [s for s in stay if s not in pads]:
         raise ValueError(f"seeds that are not on the board or are locked: {bad}")
     ground = max(b.pads, key=lambda n: len(b.pads[n]))
     nets_of = lambda r: {p.net for p in pads[r]} - {ground}
     small = {r for r in pads if MOVABLE.fullmatch(r) and len(pads[r]) == 2 and r not in b.locked and r not in seeds}
-    near = set().union(*map(nets_of, seeds))
+    near = set().union(*map(nets_of, [*seeds, *stay]))
     first = {r for r in small if nets_of(r) & near}
     near |= {n for r in first for n in nets_of(r) if len(b.pads[n]) <= RAIL_PADS or r[0] in "LF"}   # one signal further, such as the far half of a divider, or the rail a converter makes behind its inductor
     movable = [*seeds, *sorted(first | {r for r in small if nets_of(r) & near}, key=_natural)]
@@ -74,10 +75,10 @@ def facts(folder, seeds):
     return dict(
         seeds=list(seeds), ground=ground, min_track_mm=classes.board_min, default_track_mm=classes.default,
         movable={r: dict(part(r), **({"drawn_beside": d} if r not in seeds and (d := beside(r)) else {})) for r in movable},
-        fixed={r: dict(value=b.values[r], footprint=b.kinds[r].rpartition(":")[2], at=[round(v, 1) for v in b.poses[r][:2]], side=part(r)["side"]) for r in fixed},
+        fixed={r: dict(value=b.values[r], footprint=b.kinds[r].rpartition(":")[2], at=[round(v, 1) for v in b.poses[r][:2]], side=part(r)["side"], **({"pins": part(r)["pins"]} if r in stay else {})) for r in fixed},
         nets={n: dict(pads=sorted((f"{p.ref}.{p.name}" for p in b.pads[n]), key=_natural), track_mm=classes.width(n), clearance_mm=classes.clearance(n), power=n in power,
                       pour=sorted({l for m, layers, _ in b.pours if m == n for l in layers}), locked=sum(c.locked for c in b.copper if c.net == n)) for n in nets},
-        pairs=[list(p) for p in pairs])
+        pairs=[list(p) for p in pairs], **({"stay": list(stay)} if stay else {}))
 
 
 def _natural(s):
@@ -86,13 +87,16 @@ def _natural(s):
 
 def text(f):
     """The facts as the model reads them."""
-    def part(r, p):
+    def nets(p):
         pins = collections.defaultdict(list)
         for pin, net in p["pins"].items():
             pins[net].append(pin)
+        return " ".join(f"{'/'.join(v)}={n}" for n, v in pins.items())
+
+    def part(r, p):
         size = " {}x{} mm".format(*p["size"]) if p["size"] else ""
         beside = "; drawn beside " + ", ".join(f"{o} ({mm})" for o, mm in p["drawn_beside"]) if p.get("drawn_beside") else ""
-        return f"{r} {p['value']} [{p['footprint']}{size}, {p['side']}]: " + " ".join(f"{'/'.join(v)}={n}" for n, v in pins.items()) + beside
+        return f"{r} {p['value']} [{p['footprint']}{size}, {p['side']}]: " + nets(p) + beside
 
     def net(n, v):
         more = f" and {len(v['pads']) - SHOWN} more" if len(v["pads"]) > SHOWN else ""
@@ -100,10 +104,11 @@ def text(f):
                  *([f"{v['locked']} LOCKED tracks"] if v["locked"] else [])]
         return f"{n} ({len(v['pads'])} pads, {', '.join(notes)}): {' '.join(v['pads'][:SHOWN])}{more}"
 
+    stay = f" Built around {', '.join(f['stay'])}, which stays: small parts that serve it may join the block, it may not itself." if f.get("stay") else ""
     return "\n".join([
-        f"Block seeds: {', '.join(f['seeds'])}. Ground net: {f['ground']}. Minimum track {f['min_track_mm']} mm, default {f['default_track_mm']} mm.",
+        f"Block seeds: {', '.join(f['seeds'])}.{stay} Ground net: {f['ground']}. Minimum track {f['min_track_mm']} mm, default {f['default_track_mm']} mm.",
         "\nPARTS THAT MAY JOIN THE BLOCK (the number after a part drawn beside it is their distance on the schematic sheet)", *(part(r, p) for r, p in f["movable"].items()),
-        "\nPARTS THAT STAY", *(f"{r} {p['value']} [{p['footprint']}, {p['side']}] at {p['at'][0]}, {p['at'][1]}" for r, p in f["fixed"].items()),
+        "\nPARTS THAT STAY", *(f"{r} {p['value']} [{p['footprint']}, {p['side']}] at {p['at'][0]}, {p['at'][1]}" + (": " + nets(p) if "pins" in p else "") for r, p in f["fixed"].items()),
         "\nNETS", *(net(n, v) for n, v in f["nets"].items()),
         "\nLIKELY DIFFERENTIAL PAIRS: " + (", ".join(" / ".join(p) for p in f["pairs"]) or "none")])
 

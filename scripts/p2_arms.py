@@ -15,7 +15,7 @@ import argparse, collections, json, random, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from c5_gate import ROOT, look
-from b2_blocks import FRESH
+from b2_blocks import FRESH, STAYS
 from pcb_agent import clean, critic, direct, manager
 from pcb_agent.board import Board
 from pcb_agent.evaluate import VIA_COST_MM, drc, routing_cost, score
@@ -34,7 +34,7 @@ frontier = lambda: manager.Frontier(OUT / "calls.jsonl", CALLS, max_usd=USD)
 
 
 def facts(task):
-    return manager.facts(board(task), FRESH[task][1])
+    return manager.facts(board(task), FRESH[task][1], STAYS.get(task, ()))
 
 
 def parts(task):
@@ -46,8 +46,8 @@ def refuse_private(*texts):
         raise SystemExit(f"not sent: the request holds {hit.group()!r}")
 
 
-def check():
-    for task in FRESH:
+def check(tasks=FRESH):
+    for task in tasks:
         f, refs, rubric = facts(task), parts(task), Spec.load(OUT / "tasks" / task / "spec.json")
         told, b = manager.text(f), Board(board_file(board(task)))
         if missing := [r for r in refs if r not in f["movable"]]:

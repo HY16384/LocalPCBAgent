@@ -3,17 +3,17 @@
 The start is a scattered placement, routed once with default settings: connections may be open, but it adds no rule errors. The fixed parts, and all copper of nets outside the block, stay.
 Every spec sets "cleanliness". reference.json holds the designer's score terms for the report only: a yardstick, not a goal.
 A block only becomes a task if the router can finish the designer's own placement: `check` rips up the block's nets there and routes them again.
-    b2_blocks.py [TASK...]          build the development tasks, or the named ones; held-out tasks go to runs/c4/tasks, those of Phase 2 to runs/p2/tasks
+    b2_blocks.py [TASK...]          build the development tasks, or the named ones; held-out tasks go to runs/c4/tasks, those of Phase 2 and of Phase 3's step 4 to runs/p2/tasks
     b2_blocks.py check TASK...
 """
-import json, math, random, shutil, sys, time
+import json, math, random, re, shutil, sys, time
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts")]
 from m2_tasks import cost, route
 from m2_vision import Place
 from pcb_agent import clean
-from pcb_agent.board import Board
+from pcb_agent.board import Board, kids, sexpr, top_blocks, val
 from pcb_agent.evaluate import drc, errors, open_nets, problems, score
 from pcb_agent.manager import to_edge
 from pcb_agent.project import board_file, copy_project
@@ -43,6 +43,32 @@ HELD = {
     "rp2350-clock": ("RP2350_80QFN_minimal", ["Y1"], ["C3", "C4", "R2"],
                      [], "Place and route the crystal Y1 with its load capacitors and series resistor: short direct traces, few vias, tidy rows."),
 }
+
+
+def courtyards(text, mm=.25):
+    """The board with a courtyard for every footprint that has none: the box around its pads plus mm. The engine needs one for each part."""
+    for s, e in reversed([*top_blocks(text)]):
+        if not text.startswith("(footprint", s) or ".CrtYd" in text[s:e] or not (pads := kids(f := sexpr(text[s:e]), "pad")):
+            continue
+        turn, pts = float((*val(f, "at"), 0, 0)[2]), []
+        for p in pads:
+            (x, y, a), (w, h) = map(float, (*val(p, "at"), 0)[:3]), map(float, val(p, "size"))
+            c, n = abs(math.cos(math.radians(a - turn))), abs(math.sin(math.radians(a - turn)))   # a pad's angle counts from the board, its place from the part
+            pts += [(x + k * (w * c + h * n) / 2, y + k * (w * n + h * c) / 2) for k in (-1, 1)]
+        (x0, x1), (y0, y1) = ((min(v) - mm, max(v) + mm) for v in zip(*pts))
+        box = f'(fp_rect (start {x0:.3f} {y0:.3f}) (end {x1:.3f} {y1:.3f}) (stroke (width 0.05) (type solid)) (fill no) (layer "{val(f, "layer")[0][0]}.CrtYd"))'
+        text = text[:e - 1] + box + text[e - 1:]
+    return text
+
+
+def no_teardrops(text):
+    """The board without teardrops: KiCad keeps them as zones, and what is left of them after a rip-up confuses the router."""
+    for s, e in reversed([*top_blocks(text)]):
+        if text.startswith("(zone", s) and re.search(r"\(attr\s*\(teardrop", text[s:e]):
+            text = text[:s] + text[e:]
+    return text
+
+
 # Phase 2: boards never tuned on, from KiCad's own demos: (folder there, net class changes, severities). The engine was frozen at 9ba73c5 before their starts were cut.
 # Seeds: D10 is one, because without it the facts stop at the switch node and list the converter's output capacitor nowhere. R15 and R16 stay with the trimpot RV1.
 DEMOS = Path("/usr/share/kicad/demos")
@@ -50,7 +76,12 @@ FRESH_BOARDS = {
     "coldfire": ("kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213", {}, {}),
     "programmer": ("pic_programmer/pic_programmer", {}, dict(silk_overlap="warning", silk_over_copper="warning")),   # KiCad's own default; as errors they refuse any part beside a label
     "mixer": ("multichannel/multichannel_mixer", dict(track_width=.3, clearance=.3, via_diameter=1.5, via_drill=.8), {}),   # its class is below the board's own minimums
+    # Phase 3, step 4. Their designers did not follow these rules themselves
+    "openair-max": ("openair-max/One-Air-Max", {}, {}),
+    "feather": ("royalblue54L_feather/RoyalBlue54L-Feather", dict(track_width=.15, clearance=.1, via_diameter=.45, via_drill=.2), {}),
 }
+MINIMUMS = {"openair-max": dict(min_track_width=.15, min_through_hole_diameter=.3)}   # there is no minimum track, and the smallest hole is larger than the board's own vias
+REDRAW = {"openair-max": courtyards, "feather": no_teardrops}
 FRESH = {
     "cold-uart": ("coldfire", ["U202", "U203"], ["C203", "C204", "C205", "C206", "C207", "R205", "C208", "C209", "C210", "C211", "C214", "R208"],
                   [], "Place and route the RS-232 transceivers U202 and U203 with their charge-pump and supply capacitors and pull-downs: short direct traces, few vias, tidy rows."),
@@ -58,12 +89,19 @@ FRESH = {
                   [width(["Net-(D10-A)", "VPP"], .5, .4, 2), width(["VCC"], .8, .5, 3)], "Place and route the boost converter U4 with its diode, inductor, output capacitor and compensation: short direct traces, few vias, tidy rows."),
     "mixer-ref": ("mixer", ["IC1"], ["C3", "R1", "R2", "R3"],
                   [width(["+12V"], .5, .3, 3)], "Place and route the dual op-amp IC1 with its supply capacitor, divider and feedback resistor: short direct traces, few vias, tidy rows."),
+    "protector": ("openair-max", ["U4"], ["R9", "C16", "R12", "C18", "R15", "C21", "R14", "C20", "C22", "R51", "R23", "R27", "R22", "C17", "R24"],
+                  [], "Place and route the battery protector U4 with its cell filters, supply capacitors and strap resistors: short direct traces, few vias, tidy rows."),
+    "nrf-core": ("feather", ["Y2"], ["C18", "C20", "C10", "C15", "C16", "C17", "C19", "C21", "C22", "C23", "C7", "R8"], [width(["/Debugger/nRF52_VDD"], .25, .15, 3)],
+                 "Place and route the crystal Y2 with its load capacitors and the supply and regulator capacitors of the microcontroller U5: short direct traces, few vias, tidy rows."),
 }
-# The rest of the rubric: what each capacitor serves, and nets kept apart. C205, C206, C210 and C211 join two pins of one chip, which no owner can say.
+STAYS = {"nrf-core": ["U5"]}   # ICs the block is built around that do not move
+# The rest of the rubric: what each capacitor serves, nets kept apart, likely pairs that are none, and how many mm the nets may go around the block (4 if not given). C205, C206, C210 and C211 join two pins of one chip, which no owner can say.
 RUBRIC = {
     "cold-uart": dict(decouple={"C203": "U202.16", "C204": "U202.2", "C207": "U202.6", "C208": "U203.16", "C209": "U203.2", "C214": "U203.6"}),
     "pic-boost": dict(decouple={"C3": "D10.1", "C4": "U4.1"}, apart=[("Net-(D10-A)", "Net-(U4-FB+)", 1), ("Net-(D10-A)", "Net-(U4-Vc)", 1)]),
     "mixer-ref": dict(decouple={"C3": "IC1.8"}, apart=[("Net-(IC1B-IN+)", "/CH1/OUT", .5)]),
+    "protector": dict(decouple={"C20": "U4.1", "C22": "U4.2"}, no_pair_rule=["/Battery_holder/SRN", "/Battery_holder/SRP"], reach=8),   # current sense; the filter capacitors have no owner
+    "nrf-core": dict(decouple={"C18": "Y2.1", "C20": "Y2.3", "C10": "U5.8", "C15": "U5.40", "C16": "U5.30", "C17": "U5.18", "C19": "U5.1", "C21": "U5.27", "C22": "U5.26", "C23": "U5.11", "C7": "U5.10"}),
 }
 # The same start board under another spec: allowed_bbox grown by mm on each side, place_bbox the old box or not, and which pin each capacitor serves.
 # -wide was made after the first C4 run: there KRT took +1V2, which also feeds the FPGA, 3.5 mm outside acoustic-power's box, and all 4 of search's
@@ -128,15 +166,21 @@ def source(name):
         return ROOT / ("runs/heldout" if name in HELD else "runs/m0/src") / board
     src, (demo, changes, severities) = ROOT / "runs/p2/src" / board, FRESH_BOARDS[board]
     if not src.exists():
-        src.mkdir(parents=True)
-        for p in (DEMOS / demo).parent.iterdir():
+        new, at = src.with_name(f"{board}.new"), (DEMOS / demo).parent   # renamed when it is whole
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir(parents=True)
+        for p in [*at.iterdir(), *at.glob("sch/*.kicad_sch")]:   # the feather keeps its sheets in sch; the facts read them only beside the board
             if p.suffix == ".kicad_sch" or p.stem == Path(demo).name and p.suffix.startswith(".kicad") or p.name.endswith("-lib-table"):
-                shutil.copy2(p, src / p.name)
-        pro = src / f"{Path(demo).name}.kicad_pro"
+                shutil.copy2(p, new / p.name)
+        pro, pcb = (new / f"{Path(demo).name}.kicad_{x}" for x in ("pro", "pcb"))
         rules = json.loads(pro.read_text())
         rules["net_settings"]["classes"][0].update(changes)
         rules["board"]["design_settings"]["rule_severities"].update(severities)
+        rules["board"]["design_settings"]["rules"].update(MINIMUMS.get(board, {}))
         pro.write_text(json.dumps(rules, indent=2))
+        if board in REDRAW:
+            pcb.write_text(REDRAW[board](pcb.read_text()))
+        new.rename(src)
     return src
 
 
@@ -148,10 +192,11 @@ def setup(name, out):
     human, d0 = Board(board_file(src)), drc(board_file(src))
     nets = sorted({n for r in refs for n in human.nets_of(r) if len(human.pads[n]) > 1} - human.zone_nets)
     pts = [(p.x, p.y) for n in nets for p in human.pads[n]] + [p[3:5] for p in (human.yards[r] for r in refs)]
-    bbox = to_edge(human, [round(f(v[i] for v in pts) + d, 1) for f, d in ((min, -4), (max, 4)) for i in (0, 1)])
+    reach = more.get("reach", 4)
+    bbox = to_edge(human, [round(f(v[i] for v in pts) + d, 1) for f, d in ((min, -reach), (max, reach)) for i in (0, 1)])
     ruled = {n for r in rules for n in r["nets"]}
     spec = dict(version=1, goal=goal, cleanliness=True, scope=dict(allowed_refs=refs, allowed_nets=nets, allowed_bbox=bbox),
-                hard_constraints=dict(net_width=rules, no_width_rule=sorted(set(nets) - ruled), apart=[dict(a=a, b=b, mm=mm) for a, b, mm in more.get("apart", ())]),
+                hard_constraints=dict(net_width=rules, no_width_rule=sorted(set(nets) - ruled), no_pair_rule=more.get("no_pair_rule", []), apart=[dict(a=a, b=b, mm=mm) for a, b, mm in more.get("apart", ())]),
                 decouple=more.get("decouple", {}))
     pcb = copy_project(src, out / "board")
     (out / "spec.json").write_text(json.dumps(spec, indent=1))
