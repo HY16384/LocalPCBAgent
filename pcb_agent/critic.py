@@ -71,7 +71,7 @@ def report(folder, spec, d, start_drc, tried=()):
     pads = {r: [p for ps in [*b.pads.values(), b.loose] for p in ps if p.ref == r] for r in b.poses}
     sc = score(b, d, s, start_drc)
     rows = [f"DRC errors added {sc[0]}, open connections {sc[1]}, rules broken {sc[3]}, cost {sc[4]} mm. {clean.terms(b, refs, s.decouple)}", "",
-            "PROBLEMS", *(problems(d, start_drc) or ["none"]), *(text for _, text in s.violations(b))]
+            "PROBLEMS", *(problems(d, start_drc, scope=s.scope) or ["none"]), *(text for _, text in s.violations(b))]
     allowed = [n for n in s.scope.allowed_nets if n not in b.zone_nets]
     opens = sorted({n for n in allowed if any(f"open: {n}:" in p for p in rows)})
     rows += [f"In the way of {n}: {', '.join(t.blockers(n)) or 'nothing on the straight line'}" for n in opens]

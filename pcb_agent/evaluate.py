@@ -62,9 +62,11 @@ def _place(i):
     return text[:1].lower() + re.sub(r" \[.*?\]|, length [\d.]+ mm", "", text[1:]) + at
 
 
-def problems(d, start=None, limit=8):
+def problems(d, start=None, limit=8, scope=None):
     """Every open connection on the board and every DRC error the run has added, in words, so a policy can see what it broke.
-    `start` is the DRC of the starting board: errors that were there already are only counted."""
+    `start` is the DRC of the starting board: errors that were there already are only counted.
+    KiCad reports one error per track, and which of two pads it names depends on the order of the file. With the `scope` of a spec, an error away from the
+    block's nets and parts is an old one if the start had one of its kind at the same item."""
     zone = lambda i: i["description"].startswith("Zone ")
     rows, pieces = [], list(d.get("cut_off", []))
     for u in d["unconnected_items"]:
@@ -80,13 +82,21 @@ def problems(d, start=None, limit=8):
     said = lambda v: f"{v['type']}: " + " / ".join(i["description"] for i in v["items"])
     key = lambda v: (v["type"], *sorted(re.sub(r", length [\d.]+ mm", "", i["description"]) for i in v["items"]))
     bad = lambda d: [v for v in d["violations"] if v["severity"] == "error"]
-    old, new = collections.Counter(map(key, bad(start or {"violations": []}))), []
-    for v in bad(d):
-        if old[key(v)]:
-            old[key(v)] -= 1
-        else:
-            at = next((i["pos"] for i in v["items"] if "pos" in i and not zone(i)), None)
-            new.append("new " + said(v) + (f" at ({at['x']:.1f}, {at['y']:.1f})" if at else ""))
+    same = lambda v: {(v["type"], i["description"], str(i.get("pos"))) for i in v["items"]}
+    pad = lambda i: re.search(r"[Pp]ad .*\] of (\S+)", i["description"])
+    ours = lambda i: scope.can_move(m[1]) if (m := pad(i)) else zone(i) or not (m := re.search(r"\[(.+?)\]", i["description"])) or scope.can_route(m[1])   # our tracks can spoil a pour anywhere
+    old, new = bad(start or {"violations": []}), bad(d)
+    for match in (lambda v, o: same(v) == same(o), lambda v, o: key(v) == key(o), lambda v, o: scope and same(v) & same(o) and not any(map(ours, v["items"]))):
+        rest = []
+        for v in new:
+            if o := next((o for o in old if match(v, o)), None):
+                old.remove(o)
+            else:
+                rest.append(v)
+        new = rest
+    for n, v in enumerate(new):
+        at = next((i["pos"] for i in v["items"] if "pos" in i and not zone(i)), None)
+        new[n] = "new " + said(v) + (f" at ({at['x']:.1f}, {at['y']:.1f})" if at else "")
     rows += new[:limit] + ([f"and {len(new) - limit} more new errors"] if len(new) > limit else [])
     kept = len(bad(d)) - len(new)
     return rows + ([f"{kept} DRC errors were there from the start"] if kept else [])

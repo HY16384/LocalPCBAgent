@@ -232,7 +232,7 @@ class Job:
             t = reviewer.faults(p / "best", self.spec, self.start, self.start_drc, d)
             if reviewer.more(t, self.faults(board)):
                 raise RuntimeError(f"stitching made the board worse: {reviewer.found(t)}")
-            (p / "done.json").write_text(json.dumps(dict(board=source, stitched=r, faults=t, score=score(Board(pcb), d, Spec.parse(self.spec), self.start_drc), problems=problems(d, self.start_drc, limit=99)), indent=1))
+            (p / "done.json").write_text(json.dumps(dict(board=source, stitched=r, faults=t, score=score(Board(pcb), d, Spec.parse(self.spec), self.start_drc), problems=problems(d, self.start_drc, limit=99, scope=Spec.parse(self.spec).scope)), indent=1))
         r = json.loads((p / "done.json").read_text())
         rows = [json.loads(l) for l in self.frontier.ledger.read_text().splitlines()] if self.frontier.ledger.exists() else []
         r |= dict(requests=sum(x["type"] == "call" for x in rows), usd=round(sum(x.get("list_price_usd") or 0 for x in rows), 2))

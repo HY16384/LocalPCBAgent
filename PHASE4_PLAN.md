@@ -206,7 +206,7 @@ A cap stops new requests, so the last one can end a few cents above it.
 
 ## 9. Steps
 
-1. **Build, no Claude calls** (done). The stages, Tier 1, resuming and `--dry-run`, `--unlock`, and the hole spacing of a `.kicad_dru`, with tests on a stand-in for Claude. Then `--engine-only` for real on a small known block.
+1. **Build, no Claude calls** (done). The stages, Tier 1, resuming and `--dry-run`, `--unlock`, and the hole spacing of a `.kicad_dru`, with tests on a stand-in for Claude. Then `--engine-only` for real on a small known block: the mixer's `IC1` finished in 43 minutes with nothing open, no error added and cost 1894 against 1953 for the designer's layout. The run also showed a bug, now fixed: 4 old errors elsewhere on the board were called new, because KiCad had named another pad beside the same track. It would have started a paid fix for nothing.
 2. **Check the reviewer** on the 8 ranked boards (done, section 5).
 3. **Dry run on the drone board** (done, waiting for you). You read what would be sent.
 4. **The test run** of the three arms, after your go. The script for bare Claude is written then.

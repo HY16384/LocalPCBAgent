@@ -70,7 +70,7 @@ def faults(folder, spec, start, start_drc, d=None):
     a little far out and rules the start broke just as much, and `pours`, open connections that stitching may close."""
     spec, pcb = Spec.parse(spec), board_file(folder)
     b, old, d = Board(pcb), Board(board_file(start)), d or drc(pcb)
-    was, rows = open_nets(start_drc), problems(d, start_drc, limit=10 ** 6)
+    was, rows = open_nets(start_drc), problems(d, start_drc, limit=10 ** 6, scope=spec.scope)
     opened = {n: [r for r in rows if r.startswith((f"open: {n}:", f"open: the {n} pour"))] or [f"open: {n}"] for n in sorted(open_nets(d))}
     ours = lambda n: spec.scope.can_route(n) or n not in was
     before, now = _broken(spec, old), _broken(spec, b)

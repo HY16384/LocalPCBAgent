@@ -534,6 +534,16 @@ class Fast(unittest.TestCase):
             "open: the GND pour is split: the piece on F.Cu at x 1.0 to 2.0, y 3.0 to 4.0 is cut off from the rest",
             "new clearance: Track [A] on F.Cu, length 2.0000 mm / Pad 1 [B] of U1 on F.Cu at (5.0, 0.0)",
             "1 DRC errors were there from the start"])
+        far, near = Scope(allowed_nets=["X"], allowed_refs=["U9"]), Scope(allowed_nets=["X"], allowed_refs=["U2"])   # KiCad names another pad beside the same track
+        track, pad = item("Track [A] on F.Cu, length 1.0000 mm", 5), lambda ref: item(f"Pad 1 [B] of {ref} on F.Cu", 6)
+        other = lambda now, scope: evaluate.problems({"violations": now, "unconnected_items": []}, {"violations": [error(track, pad("U1"))]}, scope=scope)
+        self.assertEqual(other([error(track, pad("U2"))], far), ["1 DRC errors were there from the start"])
+        self.assertEqual(len(other([error(track, pad("U2"))], near)), 1)   # our own part is never excused
+        self.assertIn("new clearance", other([error(track, pad("U2"))], near)[0])
+        self.assertIn("new clearance", other([error(track, pad("U1")), error(track, pad("U2"))], far)[0])   # one more than before
+        long = item("Track [A] on F.Cu, length 4.0000 mm", 9)   # two tracks of one net: each is matched with itself first
+        self.assertEqual(evaluate.problems({"violations": [error(track, pad("U2")), error(long, pad("U2"))], "unconnected_items": []},
+                                           {"violations": [error(long, pad("U2")), error(track, pad("U1"))]}, scope=far), ["2 DRC errors were there from the start"])
         fill = lambda *p: '(filled_polygon (layer "F.Cu") (pts ' + " ".join(f"(xy {x} {y})" for x, y in p) + "))"
         box = lambda x, w: fill((x, 1), (x + w, 1), (x + w, 3), (x, 3))
         (self.src / "b.kicad_pcb").write_text(BOARD.replace('(zone (net "GND") (layer "B.Cu"))', f'(zone (net "GND") (layer "F.Cu") {box(0, 2)} {box(4, 3)} {box(10, 20)})'))

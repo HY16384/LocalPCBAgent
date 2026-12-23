@@ -73,7 +73,7 @@ class Harness:
         return dict(pcb=str(self.tools.pcb), goal=self.tools.spec.goal, bbox=scope.place_bbox or scope.allowed_bbox, history=self.history[-10:],
                     focus=focus, layers=self.tools.layers(), score=self.current_score, best=self.best_score,
                     pours=sorted(n for n in b.zone_nets if any(scope.can_move(p.ref) for p in b.pads[n])),
-                    problems=problems(self.tools.known, self.start_drc), constraint_violations=self.broken(), suspects=suspects[:10],
+                    problems=problems(self.tools.known, self.start_drc, scope=scope), constraint_violations=self.broken(), suspects=suspects[:10],
                     crossings=self.tools.crossings(), parts=self.tools.describe_parts(), nets=sorted(nets),
                     movable=sorted(r for r in b.poses if scope.can_move(r)), hints=self.tools.spec.macro_hints,
                     edits_left=self.limits.max_edits - self.edits, results=self.results)
@@ -112,7 +112,7 @@ class Harness:
             broken = self.broken()
             if how in ("submit", "time") and changed:   # work in progress when time runs out still counts
                 self.tools.ms.clear()
-                new, found = self.evaluate(), problems(self.tools.known, self.start_drc)
+                new, found = self.evaluate(), problems(self.tools.known, self.start_drc, scope=self.tools.spec.scope)
                 spent += self.tools.ms
                 if all(a <= b for a, b in zip(new[:4], self.best_score[:4])) if self.newest else new < self.best_score:
                     verdict, non_improving, stall = "best", 0, 0
