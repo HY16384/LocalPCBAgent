@@ -96,9 +96,10 @@ def split_pour(d):
     return any(all(i["description"].startswith("Zone ") for i in u["items"]) for u in d["unconnected_items"])
 
 
-def cut_off(pcb):
-    """The pieces of each pour that no via or through-hole pad joins to the rest, smallest first: KiCad says that a pour is split, but not where or on which layer.
-    This runs a second DRC on a copy, to get the filled copper. Call it only when split_pour says so."""
+def filled(pcb, near=1):
+    """[(net, {layer: [(outline, whether a via or through-hole pad joins it to other layers)], smallest first})], one for each pour.
+    `near`: mm between a pad and a piece that still count as joined, for the thermal gap; with 0 its copper has to reach the pad.
+    This runs a second DRC on a copy, to get the filled copper."""
     with tempfile.TemporaryDirectory() as tmp:
         pcb = copy_project(Path(pcb).parent, tmp)
         drc(pcb, save=True)
@@ -109,16 +110,28 @@ def cut_off(pcb):
         if net not in b.zone_nets:
             continue
         links = [(c.points[0], c.size / 2) for c in b.copper if c.net == net and c.kind == "via"] \
-            + [(p[3:5], math.hypot(p.w, p.h) / 2 + 1) for p in b.pads[net] if "*.Cu" in p.layers]   # 1 mm for the thermal gap
+            + [(p[3:5], math.hypot(p.w, p.h) / 2 + near) for p in b.pads[net] if "*.Cu" in p.layers]
         pieces = collections.defaultdict(list)
         for f in kids(z, "filled_polygon"):
             pieces[val(f, "layer")[0]].append([(float(q[1]), float(q[2])) for q in kids(kids(f, "pts")[0], "xy")])
-        for layer, ways in pieces.items():
-            area = lambda w: abs(sum(a[0] * c[1] - c[0] * a[1] for a, c in zip(w, w[1:] + w[:1]))) / 2
-            for w in sorted(ways, key=area)[:-1]:   # the largest piece on a layer is the pour itself
-                if not any(_inside(at, w) or min(math.dist(at, q) for q in w) <= r for at, r in links):
+        joined = lambda w: any(_inside(at, w) or min(math.dist(at, q) for q in w) <= r for at, r in links)
+        out.append((net, {layer: [(w, joined(w)) for w in sorted(ways, key=_area)] for layer, ways in pieces.items()}))
+    return out
+
+
+def _area(w):
+    return abs(sum(a[0] * c[1] - c[0] * a[1] for a, c in zip(w, w[1:] + w[:1]))) / 2
+
+
+def cut_off(pcb):
+    """The pieces of each pour that nothing joins to the rest, smallest first: KiCad says that a pour is split, but not where or on which layer. Call it only when split_pour says so."""
+    out = []
+    for _, layers in filled(pcb):
+        for layer, ways in layers.items():
+            for w, joined in ways[:-1]:   # the largest piece on a layer is the pour itself
+                if not joined:
                     xs, ys = zip(*w)
-                    out.append((area(w), f"the piece on {layer} at x {min(xs):.1f} to {max(xs):.1f}, y {min(ys):.1f} to {max(ys):.1f}"))
+                    out.append((_area(w), f"the piece on {layer} at x {min(xs):.1f} to {max(xs):.1f}, y {min(ys):.1f} to {max(ys):.1f}"))
     return [text for _, text in sorted(out)]
 
 

@@ -766,13 +766,17 @@ class Tools:
 
     def _taps(self, b, net, name, ref):
         """The taps worth a DRC for this pad, best first: [the track, and the via if it needs one]."""
-        pad = next(p for p in b.pads[net] if p.ref == ref and p.name == name)
+        return self._taps_at(b, net, next(p for p in b.pads[net] if p.ref == ref and p.name == name))
+
+    def _taps_at(self, b, net, pad, rings=(0, .5), tries=2):
+        """`rings`: mm beyond the nearest place for a via beside the pad. `tries`: taps offered for each width."""
+        ref = pad.ref
         size, _ = self.classes.via(net)
         least, gap = self.classes.width(net) or .25, self.classes.clearance(net)
         layer = next((l for l in pad.layers if l.endswith(".Cu") and l != "*.Cu"), "F.Cu")
         reach = math.hypot(pad.w, pad.h) / 2
         under = [pts for n, layers, pts in b.pours if n == net and set(layers) - {layer}]   # what a new via could reach
-        ring = [(v, True) for r in (reach + size / 2 + gap, reach + size / 2 + gap + .5) for a in (math.radians(k * 45 + pad.angle) for k in range(8))
+        ring = [(v, True) for r in (reach + size / 2 + gap + more for more in rings) for a in (math.radians(k * 45 + pad.angle) for k in range(8))
                 for v in [(pad.x + r * math.cos(a), pad.y + r * math.sin(a))] if any(inside(v, pts) for pts in under)]
         there = [(q, False) for c in b.copper if c.net == net and (c.kind == "via" or c.layer == layer) for q in c.points
                  if reach < math.dist(q, pad[3:5]) < TAP_MM and not any(o.ref == ref and o.covers(q) for o in b.pads[net])]
@@ -791,15 +795,20 @@ class Tools:
             if any(c.net != net and (c.kind == "via" or c.layer == layer) and point_to_track(q, c) < c.size / 2 + w / 2 + max(gap, self.classes.clearance(c.net))
                    for c in b.copper for q in along):
                 return False
-            hole = Copper(None, net, "via", (v,), None, None, size, False)
-            return not via or (all(point_to_track(v, e) > size / 2 + .3 for e in self._edges(b))
-                               and not any(c.net != net and point_to_track(v, c) < c.size / 2 + size / 2 + max(gap, self.classes.clearance(c.net)) for c in b.copper)
-                               and all(pad_to_track(p, hole) >= size / 2 + gap for p in others))
+            return not via or self._via_fits(b, net, v, others)
         spots = sorted(ring + there, key=lambda m: (m[1], math.dist(m[0], pad[3:5])))
         for w, v, via in (m for w in sorted({least, max(least, (self.widths.get(net) or (0, 0))[1])}, reverse=True)
-                          for m in [(w, *m) for m in spots if clear(*m, w)][:2]):
+                          for m in [(w, *m) for m in spots if clear(*m, w)][:tries]):
             v = tuple(round(c, 4) for c in v)
             yield [Copper(None, net, "segment", (pad[3:5], v), None, layer, w, False), *([Copper(None, net, "via", (v,), None, None, size, False)] if via else [])]
+
+    def _via_fits(self, b, net, v, others):
+        """Whether a via of `net` at v keeps clear of the board's edge, other nets' copper and the pads in `others`."""
+        (size, _), gap = self.classes.via(net), self.classes.clearance(net)
+        hole = Copper(None, net, "via", (v,), None, None, size, False)
+        return (all(point_to_track(v, e) > size / 2 + .3 for e in self._edges(b))
+                and not any(c.net != net and point_to_track(v, c) < c.size / 2 + size / 2 + max(gap, self.classes.clearance(c.net)) for c in b.copper)
+                and all(pad_to_track(p, hole) >= size / 2 + gap for p in others))
 
     def _edges(self, b):
         return [Copper(None, "", "edge", uv, None, None, 0, False) for uv in b.edges]
