@@ -1,6 +1,6 @@
 # Phase 3 plan: Claude places, the engine adjusts
 
-Status: step 1 approved on 2026-12-23 (no Claude calls). Step 2 waits for its results and for permission to send data.
+Status: step 1 done on 2026-12-23, all its checks passed (section 7), no Claude calls. Step 2 needs permission to send data.
 
 **Question:** on dense SMD blocks, is a placement drawn by Claude and then adjusted a little by the engine better than the same placement with only its routing cleaned up, and better than the engine alone?
 
@@ -13,11 +13,11 @@ Status: step 1 approved on 2026-12-23 (no Claude calls). Step 2 waits for its re
 | **Wiggle** | the same draft | shift, wiggle, reroute (section 2) | 0 |
 | **Engine alone** | scattered block | everything, by the same spec, 45 minutes | 0 |
 
-Routing only and Wiggle get 15 minutes each from the same draft, so they differ only in what the engine may do.
+Routing only and Wiggle get 15 minutes each from the same draft. Wiggle's result can be the Routing only board (section 2), so it uses both.
 
 ## 2. The wiggle
 
-1. **Shift.** Move a whole chip with its small parts by one (dx, dy) of at most 5 mm, or the whole block by at most 10 mm, inside the work area. (Arm A put `pic-boost` 0 about 9 to 10 mm too high, so 5 mm would stop halfway.) `shift_cluster` in `Search.apply` does this already; moving the whole block is new. The estimate ranks the shifts and the best 3 are routed. It runs once, before the wiggle: shifts inside every search step made `camera` 10% worse earlier.
+1. **Shift.** Move a whole chip with its small parts by one (dx, dy) of at most 5 mm, or the whole block by at most 10 mm, inside the work area. (Arm A put `pic-boost` 0 about 9 to 10 mm too high, so 5 mm would stop halfway.) `shift_cluster` in `Search.apply` does this already; moving the whole block is new. A strictly rigid shift is not enough: every large one puts C5 of `pic-boost` on a capacitor that stays. So a part that lands on something goes to the nearest free spot within 8 mm, and at least half of the parts must keep to the shift. The estimate ranks the shifts and the best 3 are routed. It runs once, before the wiggle: shifts inside every search step made `camera` 10% worse earlier.
 2. **Wiggle.** The existing search, but each part stays within a leash around its place after the shift:
    - 1.5 mm on a board without open connections or new errors, 3 mm otherwise.
    - No turning, except for movable parts at an open connection or new error, in its way (`Tools.blockers`), or within 3 mm of the pad concerned: on dense boards it is often a neighbour that blocks a pad.
@@ -25,7 +25,7 @@ Routing only and Wiggle get 15 minutes each from the same draft, so they differ 
 3. **Capacitor rule.** A capacitor stays within max(3 mm, its distance in the draft) of its pin. This is a legality test, like an overlap, so track length cannot buy it off, and it also holds in step 1. A capacitor without an owner in the spec counts to the nearest supply pin, as the score does.
 4. **Rerouting** as in Routing only.
 
-**When a change is kept:** if it has fewer open connections or errors; or, for a new placement on a board that is already clean, if it lowers the block's own cost by more than 2%. The rerouting at the end moves no part and keeps every improvement, however small: on `mixer-ref` it saved only 1.1% and 1.7%, and the reviewer saw the difference. The score matched the reviewer's taste no better than chance in Phase 2, so it may not trade the draft's layout for a millimetre.
+**When the new placement is kept:** if the finished board has fewer open connections or errors than the Routing only board, or lowers the block's own cost by more than 2% against it. Otherwise the Routing only board is the result. The comparison is made at the end: made after every step, it refused the shift `pic-boost` 0 needs, for one via. The rerouting itself moves no part and keeps every improvement, however small: on `mixer-ref` it saved only 1.1% and 1.7%, and the reviewer saw the difference. The score matched the reviewer's taste no better than chance in Phase 2, so it may not trade the draft's layout for a millimetre.
 
 **Is 3 mm right?** On the designers' own boards the capacitors stand 1.1 to 2.9 mm from their pins on `camera`, `tof`, `monitor` and `acoustic-power`, and 3.4 to 6.3 mm on the three Phase 2 boards. So 3 mm fits dense SMD boards, and the max() is needed for the others.
 
@@ -76,3 +76,21 @@ Per draft, from what the turns of the `camera` smoke test cost:
 
 - **Now:** step 1, which sends nothing.
 - **Before step 2:** sending the facts and pictures of `camera` and `tof` to Claude, within 125 requests and $12 list price.
+
+## 7. Results of step 1
+
+Own cost in mm by the rubric, open connections in brackets where there are any.
+
+| Draft | As drawn | Routing only | Wiggle | Kept |
+|---|---|---|---|---|
+| `cold-uart` 0 | 276.2 | 276.2 | 247.2 (-10.5%) | wiggle |
+| `cold-uart` 1 | 299.6 | 283.2 | 259.8 (-8.3%) | wiggle |
+| `mixer-ref` 0 | 299.9 | 296.5 | 294.8 (-0.6%) | routing only |
+| `mixer-ref` 1 | 300.4 | 295.4 | 294.3 (-0.4%) | routing only |
+| `pic-boost` 0 | 249.9 | 249.9 | 239.7 (-4.1%) | wiggle |
+| `pic-boost` 1 | 234.3 | 234.3 | 230.5 (-1.6%) | routing only |
+| `camera`, 5 turns | 203.3 (2 open) | 196.2 | 164.7 (-16.1%) | wiggle |
+
+- **No board got worse**, and no part left its leash or a capacitor its pin.
+- **The first round failed two checks.** `pic-boost` 0 did not change, because the 2% rule came too early (see section 2). `camera` kept one open connection in both arms.
+- **`camera` was not held up by its placement.** U3.7 could not reach its pour because of two gaps in the engine, now closed: `_taps` ignored the chip's own pins and tried only a track across pin 8; and nothing lifted the tracks that walled the pin in. With both closed, routing only finishes this draft too. All arms of step 2 use the new engine, so earlier `camera` and `tof` results cannot be compared with it.

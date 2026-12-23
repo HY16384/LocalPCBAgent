@@ -35,6 +35,7 @@ TRIES = 3   # free-looking spots to try before giving up
 # ponytail: off (0): in the replays of 2026-12-17 it never helped, cost up to 80 s a move and once made a board 9 mm worse; delete if it stays off
 STUB_MM = 2   # less track than this on a net is a stub, not a route
 TAP_MM = 3   # how far a zone pad's own track may reach for copper of its net
+WALL_MM = .4   # a track this near an open pad of a pour may be what walls it in
 NECK_TAPER_MM = .5   # KRT's step from neck to full width; the width rule counts it as part of the neck
 AVOID_COST = 10   # layer cost multiplier behind avoid_layer
 MOVE_VIA_COST = 20   # default via cost (mm of track) when routing after placement moves
@@ -270,13 +271,18 @@ class Tools:
             if options or waypoints:
                 raise Rejected("a zone net can only have its open pads reconnected, so it takes no options")
             with self._scratch() as s:
-                # Taps first: a signal routed after the parts were placed can cut a pad off from its pour, and KRT may then miss it (U2.8 on acoustic-power)
-                # where a short track to a new via joins it, in seconds.
-                d = self._drc(s)
-                if any([self._tap(s, *p) for p in _open_pads(d, {net})]):
-                    d = self._drc(s)
-                if net in open_nets(d):
-                    self._rejoin(s, net)
+                left = self._join(s, net)
+                plain, walls = s.board.text, self._walls(s.board, left)
+                if walls:   # tracks routed before the pour pads were joined can wall one in, as at U3.7 on camera: the pad first, then those nets again
+                    s.write(s.board.without([c for c in s.board.copper if c.net in walls]))
+                    try:
+                        if len(self._join(s, net)) < len(left):
+                            self._route(s, walls, "--force-reroute")
+                            self._kept(s, walls)
+                            return self._accept(s, {net, *walls})
+                    except Rejected:
+                        pass   # what joining the pad alone gave still stands
+                    s.write(plain)
                 return self._accept(s, {net})
         if waypoints and len(nets) > 1:
             raise Rejected("waypoints are not supported for differential pairs")
@@ -614,6 +620,28 @@ class Tools:
             base = s.board.text
         return d, base
 
+    def _join(self, s, net):
+        """Join a pour net's open pads to it; the pads still open. Taps first: a signal routed after the parts were placed can cut a pad off from its pour,
+        and KRT may then miss it (U2.8 on acoustic-power) where a short track to a new via joins it, in seconds."""
+        d = self._drc(s)
+        if any([self._tap(s, *p) for p in _open_pads(d, {net})]):
+            d = self._drc(s)
+        if net in open_nets(d):
+            before = s.board
+            self._rejoin(s, net)
+            gone = before.counts() - s.board.counts()
+            if back := [before.text[slice(*c.span)] for c in before.copper if c.net in before.zone_nets and _key(c) in gone]:   # KRT also clears stubs elsewhere on the net
+                s.write(s.board.text.rstrip()[:-1] + "\n".join(back) + ")\n")
+            d = self._drc(s)
+        return _open_pads(d, {net})
+
+    def _walls(self, b, pads):
+        """The block's signal nets with copper beside these open pads."""
+        at = [p for net, name, ref in pads for p in b.pads[net] if (p.ref, p.name) == (ref, name)]
+        return sorted({c.net for c in b.copper if self.scope.can_route(c.net) and c.net not in b.zone_nets and not self._partner(c.net)
+                       and any(point_to_track(p[3:5], c) < c.size / 2 + math.hypot(p.w, p.h) / 2 + WALL_MM for p in at)}
+                      - {c.net for c in b.copper if c.locked})
+
     def _rejoin(self, s, net):
         """Let KRT reconnect a pour net's open pads, and keep only the new copper that does so. On acoustic-power it joined U4's output with 8 mm,
         partly through the ground plane, and added a 20 mm detour elsewhere that joined nothing; the score doesn't count pour nets, so nothing objected.
@@ -750,12 +778,15 @@ class Tools:
                  if reach < math.dist(q, pad[3:5]) < TAP_MM and not any(o.ref == ref and o.covers(q) for o in b.pads[net])]
         others = [p for ps in [*b.pads.values(), b.loose] for p in ps if p.net != net]
         on = lambda p: layer in p.layers or "*.Cu" in p.layers
+        # The part's own pads count too, or a track straight across the next pin (U3.7 to C4 on camera) uses up the tries. A fine pitch may be tighter than the gap.
+        here = Copper(None, net, "via", (pad[3:5],), None, None, 0, False)
+        rooms = [(p, min(gap, pad_to_track(p, here) - min(pad.w, pad.h) / 2) if p.ref == ref else gap) for p in others]
 
         def clear(v, via, w):
             line = Copper(None, net, "segment", (pad[3:5], v), None, layer, w, False)
             n = max(2, math.ceil(math.dist(v, pad[3:5]) / .1))
             along = [(pad.x + (v[0] - pad.x) * i / n, pad.y + (v[1] - pad.y) * i / n) for i in range(n + 1)]
-            if not self.scope.inside(v) or any(p.ref != ref and on(p) and pad_to_track(p, line) < w / 2 + gap for p in others):
+            if not self.scope.inside(v) or any(on(p) and pad_to_track(p, line) < w / 2 + room for p, room in rooms):
                 return False
             if any(c.net != net and (c.kind == "via" or c.layer == layer) and point_to_track(q, c) < c.size / 2 + w / 2 + max(gap, self.classes.clearance(c.net))
                    for c in b.copper for q in along):
