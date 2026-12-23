@@ -1,6 +1,6 @@
 # Phase 3, step 4: confirm the result on two new dense boards
 
-Status: approved on 2026-12-24, with changes to the capacitor owners, the feather's schematics and the baseline of errors (all worked in below).
+Status: done on 2026-12-24, all four pass rules met (section 9). Approved the same day, with changes to the capacitor owners, the feather's schematics and the baseline of errors (all worked in below).
 
 **Question:** on dense boards nobody here has tuned on, is a placement drawn by Claude, with its routing cleaned up, still better than the engine alone? It was in 4 of 4 blind pairs on `camera` and `tof` (`PHASE3_PLAN.md`, section 8), but the engine had been tuned on those.
 
@@ -100,3 +100,39 @@ Two boards, two seeds, one reviewer. Together with step 2 that makes 8 pairs on 
 ## 8. Permission
 
 Given on 2026-12-24: the facts and pictures of these two public blocks may go to Claude, within 140 requests and $13 list price.
+
+## 9. Results
+
+**Claude + cleanup passes all four rules.** The ranking was saved before the key was opened (`runs/p4/blind/ranking.txt`, `runs/p4/table.txt`).
+
+| Rule | Needed | Result |
+|---|---|---|
+| Finished | 3 of 4 | 4 of 4 |
+| Preferred | 3 of 4, one per block | 4 of 4 |
+| No worse on faults in the pairs it wins | all | all; the engine left one connection open |
+| Price per draft with its spec | at most $2 on average | $1.88 (from $1.71 to $2.15) |
+
+**Boards.** Own cost is the block's score without the routing outside it; lower is better. None added an error, so the list of new errors is empty.
+
+| Block, seed | Draft | Claude + cleanup | Engine alone |
+|---|---|---|---|
+| `protector` 0 | 337.9, 10 vias, 1 open | 327.0, 10 vias | 289.2, 6 vias |
+| `protector` 1 | 414.9, 21 vias | 396.4, 18 vias | 401.6, 17 vias |
+| `nrf-core` 0 | 311.9, 16 vias | 292.9, 14 vias | 318.7, 18 vias |
+| `nrf-core` 1 | 292.2, 14 vias | 287.5, 14 vias | 328.0, 19 vias, 1 open (`Net-(U5-XC1)` at U5.28) |
+
+- **Used:** 113 of 140 requests, $7.51 of $13, none failed. Drafts took 16 to 30 minutes, cleanups 16, the engine 46 to 51.
+- **The cleanup** saved 2 to 6% and closed the one connection a draft had left open.
+- **The score disagrees with the reviewer on `protector`:** it puts the engine ahead on seed 0 by 12% and calls seed 1 a tie. The reviewer chose Claude's board both times, for its aligned columns and parts beside their pins. As in Phase 2, the score is good for finding faults, not for choosing between two finished boards.
+- **Every `nrf-core` board breaks the rubric's 0.25 mm for nRF52_VDD,** because Claude's specs asked for 0.2 mm and both arms worked by them.
+
+**Could Claude have remembered the boards?** Median distance of the parts from the designer's places:
+
+| Block, seed | Claude + cleanup | Engine alone |
+|---|---|---|
+| `protector` 0 / 1 | 3.7 / 4.7 mm, no part within 1 mm | 3.1 / 2.8 mm |
+| `nrf-core` 0 / 1 | 1.1 / 0.6 mm, 5 and 8 of 13 within 1 mm | 2.2 / 2.0 mm, 5 and 4 of 13 |
+
+`protector` shows no sign of it. `nrf-core` seed 1 is close, mostly in parts whose pins leave one good place, such as Y2 and C23; C17, which may serve any of four pins, is 3 to 10 mm away. That fits good practice better than memory, but it does not rule memory out. A private board would.
+
+**What follows from the plan:** Claude's draft plus cleanup becomes the default way of working, and the engine alone the fallback without Claude. With step 2 it won 8 of 8 pairs on 4 blocks. Whole boards, converters with fitted pours and fast differential pairs remain untested.
