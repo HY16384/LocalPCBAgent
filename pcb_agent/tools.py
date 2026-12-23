@@ -959,7 +959,7 @@ class Tools:
             why = [l for l in log.splitlines() if re.search(r"REFUSED|error|refus", l, re.I) and "JSON" not in l]
             raise Rejected(f"{Path(script).name}: {(why or [log[-300:]])[-1][:400]}")
         # Only the board comes back. KRT's version of the rule files is left behind in the scratch folder.
-        s.write(out.read_text())
+        s.write(_drawings_back(s.board.text, out.read_text()))
 
     def _drc(self, where):
         t = time.monotonic()
@@ -1005,6 +1005,19 @@ class Tools:
         self.pcb.write_text(b.text)
         self.board = b
         return {"changed": changed, "nets": delta}
+
+
+def _drawings_back(before, after):
+    """`after` with the board's own texts and graphics on the layers they had in `before`: KRT moves those on copper to the silkscreen, because it doesn't
+    see them. The DRC does, so a track across one still counts as an error.
+    shortcut: a logo inside a footprint without pads stays moved, handle those blocks too when a board has one."""
+    layer = re.compile(r'\(layer "?[^")\s]+"?(?: knockout)?\)')
+    drawn = lambda text: [(at, layer.sub("", text[slice(*at)], count=1)) for at in top_blocks(text) if text.startswith("(gr_", at[0])]
+    was = {bare: before[slice(*at)] for at, bare in drawn(before)}
+    for at, bare in reversed(drawn(after)):
+        if bare in was:
+            after = after[:at[0]] + was[bare] + after[at[1]:]
+    return after
 
 
 def _turned(pad, centre, angle):

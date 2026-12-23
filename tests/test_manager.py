@@ -96,7 +96,7 @@ class ManagerTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "locked tracks.*FB.*R1"):
             manager.build(ANSWER, self.dir, f)
         zone = lambda layer, n: f'(zone (net "SW") (layer "{layer}") (polygon (pts {" ".join(f"(xy {i} {i * i})" for i in range(n))})))'
-        for zones, frozen in ((zone("F.Cu", 6), [("U1", "SW")]), (zone("F.Cu", 4), []), (zone("F.Cu", 6) + zone("In1.Cu", 4), [])):   # a rectangle or a plane is no fitted pour
+        for zones, frozen in ((zone("F.Cu", 6), [("U1", "SW")]), (zone("F.Cu", 4), []), (zone("F.Cu", 6) + zone("In1.Cu", 4), []), (zone("B.Cu", 6), [])):   # a rectangle, a plane or a pour on the other side is not fitted to it
             self.write(PARTS, zones)
             self.assertEqual(manager.frozen_pours(manager.Board(self.dir / "b.kicad_pcb"), ["U1", "L1"]), frozen)
 

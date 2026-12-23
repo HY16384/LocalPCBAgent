@@ -3,7 +3,7 @@
 The start is a scattered placement, routed once with default settings: connections may be open, but it adds no rule errors. The fixed parts, and all copper of nets outside the block, stay.
 Every spec sets "cleanliness". reference.json holds the designer's score terms for the report only: a yardstick, not a goal.
 A block only becomes a task if the router can finish the designer's own placement: `check` rips up the block's nets there and routes them again.
-    b2_blocks.py [TASK...]          build the development tasks, or the named ones; held-out tasks go to runs/c4/tasks
+    b2_blocks.py [TASK...]          build the development tasks, or the named ones; held-out tasks go to runs/c4/tasks, those of Phase 2 to runs/p2/tasks
     b2_blocks.py check TASK...
 """
 import json, math, random, shutil, sys, time
@@ -42,6 +42,28 @@ HELD = {
                  [width(["LEP_1V2"], .4, .2, 3), width(["Net-(U302-SW)"], .5, .3, 2)], "Place and route the 1.2 V converter U302 with its inductor, capacitors and divider: short direct traces, few vias, tidy rows."),
     "rp2350-clock": ("RP2350_80QFN_minimal", ["Y1"], ["C3", "C4", "R2"],
                      [], "Place and route the crystal Y1 with its load capacitors and series resistor: short direct traces, few vias, tidy rows."),
+}
+# Phase 2: boards never tuned on, from KiCad's own demos: (folder there, net class changes, severities). The engine was frozen at 9ba73c5 before their starts were cut.
+# Seeds: D10 is one, because without it the facts stop at the switch node and list the converter's output capacitor nowhere. R15 and R16 stay with the trimpot RV1.
+DEMOS = Path("/usr/share/kicad/demos")
+FRESH_BOARDS = {
+    "coldfire": ("kit-dev-coldfire-xilinx_5213/kit-dev-coldfire-xilinx_5213", {}, {}),
+    "programmer": ("pic_programmer/pic_programmer", {}, dict(silk_overlap="warning", silk_over_copper="warning")),   # KiCad's own default; as errors they refuse any part beside a label
+    "mixer": ("multichannel/multichannel_mixer", dict(track_width=.3, clearance=.3, via_diameter=1.5, via_drill=.8), {}),   # its class is below the board's own minimums
+}
+FRESH = {
+    "cold-uart": ("coldfire", ["U202", "U203"], ["C203", "C204", "C205", "C206", "C207", "R205", "C208", "C209", "C210", "C211", "C214", "R208"],
+                  [], "Place and route the RS-232 transceivers U202 and U203 with their charge-pump and supply capacitors and pull-downs: short direct traces, few vias, tidy rows."),
+    "pic-boost": ("programmer", ["U4", "D10"], ["L1", "C3", "C4", "C5", "R10"],
+                  [width(["Net-(D10-A)", "VPP"], .5, .4, 2), width(["VCC"], .8, .5, 3)], "Place and route the boost converter U4 with its diode, inductor, output capacitor and compensation: short direct traces, few vias, tidy rows."),
+    "mixer-ref": ("mixer", ["IC1"], ["C3", "R1", "R2", "R3"],
+                  [width(["+12V"], .5, .3, 3)], "Place and route the dual op-amp IC1 with its supply capacitor, divider and feedback resistor: short direct traces, few vias, tidy rows."),
+}
+# The rest of the rubric: what each capacitor serves, and nets kept apart. C205, C206, C210 and C211 join two pins of one chip, which no owner can say.
+RUBRIC = {
+    "cold-uart": dict(decouple={"C203": "U202.16", "C204": "U202.2", "C207": "U202.6", "C208": "U203.16", "C209": "U203.2", "C214": "U203.6"}),
+    "pic-boost": dict(decouple={"C3": "D10.1", "C4": "U4.1"}, apart=[("Net-(D10-A)", "Net-(U4-FB+)", 1), ("Net-(D10-A)", "Net-(U4-Vc)", 1)]),
+    "mixer-ref": dict(decouple={"C3": "IC1.8"}, apart=[("Net-(IC1B-IN+)", "/CH1/OUT", .5)]),
 }
 # The same start board under another spec: allowed_bbox grown by mm on each side, place_bbox the old box or not, and which pin each capacitor serves.
 # -wide was made after the first C4 run: there KRT took +1V2, which also feeds the FPGA, 3.5 mm outside acoustic-power's box, and all 4 of search's
@@ -99,10 +121,29 @@ def scatter(t, at, ics, small, rng):
     return out
 
 
+def source(name):
+    """The folder of the designer's board. A demo is copied first: only its own files, because a second board beside it (mixer) is refused."""
+    board = {**BLOCKS, **HELD, **FRESH}[name][0]
+    if name not in FRESH:
+        return ROOT / ("runs/heldout" if name in HELD else "runs/m0/src") / board
+    src, (demo, changes, severities) = ROOT / "runs/p2/src" / board, FRESH_BOARDS[board]
+    if not src.exists():
+        src.mkdir(parents=True)
+        for p in (DEMOS / demo).parent.iterdir():
+            if p.suffix == ".kicad_sch" or p.stem == Path(demo).name and p.suffix.startswith(".kicad") or p.name.endswith("-lib-table"):
+                shutil.copy2(p, src / p.name)
+        pro = src / f"{Path(demo).name}.kicad_pro"
+        rules = json.loads(pro.read_text())
+        rules["net_settings"]["classes"][0].update(changes)
+        rules["board"]["design_settings"]["rule_severities"].update(severities)
+        pro.write_text(json.dumps(rules, indent=2))
+    return src
+
+
 def setup(name, out):
     """The designer's board in out/board with the block's own nets ripped up, spec.json and reference.json beside it."""
-    board, ics, small, rules, goal = {**BLOCKS, **HELD}[name]
-    src, refs = ROOT / ("runs/heldout" if name in HELD else "runs/m0/src") / board, [*ics, *small]
+    _, ics, small, rules, goal = {**BLOCKS, **HELD, **FRESH}[name]
+    src, refs, more = source(name), [*ics, *small], RUBRIC.get(name, {})
     shutil.rmtree(out, ignore_errors=True)
     human, d0 = Board(board_file(src)), drc(board_file(src))
     nets = sorted({n for r in refs for n in human.nets_of(r) if len(human.pads[n]) > 1} - human.zone_nets)
@@ -110,11 +151,14 @@ def setup(name, out):
     bbox = to_edge(human, [round(f(v[i] for v in pts) + d, 1) for f, d in ((min, -4), (max, 4)) for i in (0, 1)])
     ruled = {n for r in rules for n in r["nets"]}
     spec = dict(version=1, goal=goal, cleanliness=True, scope=dict(allowed_refs=refs, allowed_nets=nets, allowed_bbox=bbox),
-                hard_constraints=dict(net_width=rules, no_width_rule=sorted(set(nets) - ruled)))
+                hard_constraints=dict(net_width=rules, no_width_rule=sorted(set(nets) - ruled), apart=[dict(a=a, b=b, mm=mm) for a, b, mm in more.get("apart", ())]),
+                decouple=more.get("decouple", {}))
     pcb = copy_project(src, out / "board")
     (out / "spec.json").write_text(json.dumps(spec, indent=1))
     s = Spec.load(out / "spec.json")
-    (out / "reference.json").write_text(json.dumps(dict(nets=nets, routing_mm=round(cost(human, nets), 1), score=score(human, d0, s), terms=clean.terms(human, refs), ideal_mm=round(clean.ideal(human, refs), 1))))
+    if name in FRESH and (broken := s.violations(human)):
+        raise SystemExit(f"{name}: the designer's own board breaks the rubric: {broken}")
+    (out / "reference.json").write_text(json.dumps(dict(nets=nets, routing_mm=round(cost(human, nets), 1), score=score(human, d0, s), terms=clean.terms(human, refs, s.decouple), ideal_mm=round(clean.ideal(human, refs), 1))))
     t = Tools(out / "board", s)
     t.known = d0   # errors the designer's board already has are not held against a move
     t.call("rip_up_nets", {"nets": nets})
@@ -122,7 +166,7 @@ def setup(name, out):
 
 
 def check(name):
-    out = ROOT / "runs/c4/check" / name
+    out = ROOT / ("runs/p2/check" if name in FRESH else "runs/c4/check") / name
     *_, refs, nets, _, human, d0, pcb, s, t = setup(name, out)
     began = time.monotonic()
     try:
@@ -135,7 +179,7 @@ def check(name):
 
 
 def build(name):
-    out = (ROOT / "runs/c4/tasks" if name in HELD else OUT) / name
+    out = (ROOT / "runs/p2/tasks" if name in FRESH else ROOT / "runs/c4/tasks" if name in HELD else OUT) / name
     ics, small, refs, nets, bbox, human, d0, pcb, s, t = setup(name, out)
     bare = pcb.read_text()
     with t._scratch() as lifted:

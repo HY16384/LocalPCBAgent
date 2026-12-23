@@ -6,12 +6,14 @@ of fixed parts only. Every request stands alone, with no history.
 """
 import base64
 import collections
+import fcntl
 import json
 import math
 import os
 import re
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 
 from .board import RAIL_PADS, Board, kids, outline, reference, sexpr, val
@@ -129,7 +131,8 @@ def to_edge(b, bbox, near=4):
 
 def frozen_pours(b, refs):
     """[(IC, net)]: pours drawn to fit an IC in `refs`. They stay where they are, so the IC cannot leave: a net other than ground whose pours
-    are only on outer layers, one of them with its own outline and not just a rectangle."""
+    are only on outer layers, one of them with its own outline and not just a rectangle, and on a layer of the
+    IC's own pin: a pin that reaches the pour through a via can take a new one anywhere above it."""
     count, ground = collections.Counter(p.ref for ps in b.pads.values() for p in ps), max(b.pads, key=lambda n: len(b.pads[n]))
     layers, shaped = collections.defaultdict(set), set()
     for net, on, pts in b.pours:
@@ -137,7 +140,7 @@ def frozen_pours(b, refs):
         if len(pts) > 4:
             shaped.add(net)
     fitted = {n for n in shaped if n != ground and layers[n] <= {"F.Cu", "B.Cu"}}
-    return sorted({(p.ref, n) for n in fitted for p in b.pads[n] if p.ref in refs and count[p.ref] > 2})
+    return sorted({(p.ref, n) for n in fitted for p in b.pads[n] if p.ref in refs and count[p.ref] > 2 and layers[n] & {*p.layers}})
 
 
 def build(answer, folder, f, refs=None):
@@ -250,12 +253,26 @@ class CapReached(Exception):
     pass
 
 
+def _env():
+    """The environment without the session this may run inside."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}
+
+
+def picture(png):
+    return dict(type="image", source=dict(type="base64", media_type="image/png", data=base64.b64encode(png).decode()))
+
+
+def _line(blocks):
+    """One user message as `claude -p --input-format stream-json` reads it."""
+    return json.dumps(dict(type="user", message=dict(role="user", content=blocks))) + "\n"
+
+
 class Frontier:
     """Asks through headless Claude Code (`claude -p`) on the user's own login: no tools, and a new process in an empty folder with every customization off,
     so nothing but the prompt reaches the model. Every call is in the ledger file before it starts, and none starts once the ledger holds max_calls."""
 
-    def __init__(self, ledger, max_calls, model=MODEL, effort=EFFORT, run=subprocess.run):
-        self.ledger, self.max_calls, self.model, self.effort, self.run = Path(ledger), max_calls, model, effort, run
+    def __init__(self, ledger, max_calls, model=MODEL, effort=EFFORT, run=subprocess.run, max_usd=math.inf):
+        self.ledger, self.max_calls, self.model, self.effort, self.run, self.max_usd = Path(ledger), max_calls, model, effort, run, max_usd
 
     def calls(self):
         return sum(json.loads(l)["type"] == "call" for l in self.ledger.read_text().splitlines()) if self.ledger.exists() else 0
@@ -263,39 +280,58 @@ class Frontier:
     def _log(self, **row):
         self.ledger.parent.mkdir(parents=True, exist_ok=True)
         with open(self.ledger, "a") as out:
+            fcntl.flock(out, fcntl.LOCK_EX)   # or _begin of an arm beside this one could read half a line
             out.write(json.dumps(row) + "\n")
 
-    def ask(self, system, content, schema, images=(), **note):
-        """The model's answer, checked against `schema`. `images`: PNG files, shown after the text. They go inline, because without tools it can open no file."""
-        if (n := self.calls()) >= self.max_calls:
-            raise CapReached(f"{n} of {self.max_calls} calls are used")
-        self._log(type="call", n=n + 1, model=self.model, effort=self.effort, **note)
-        # --json-schema would hand the model a tool and let it take several turns, so the schema goes into the prompt and is checked here
-        system += "\n\nReply with one JSON object that fits this schema, and nothing else:\n" + json.dumps(schema)
-        env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") or k in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN")}   # not the session this may run inside
-        if images:
-            blocks = [dict(type="text", text=content)] + [dict(type="image", source=dict(type="base64", media_type="image/png", data=base64.b64encode(Path(p).read_bytes()).decode())) for p in images]
-            content = json.dumps(dict(type="user", message=dict(role="user", content=blocks))) + "\n"
-        with tempfile.TemporaryDirectory() as empty:
-            try:
-                p = self.run(["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose", *(["--input-format", "stream-json"] if images else []),
-                              "--model", self.model, "--effort", self.effort, "--system-prompt", system], input=content, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=empty, env=env)
-            except subprocess.TimeoutExpired as e:
-                self._log(type="reply", n=n + 1, error="timeout")
-                raise NoAnswer("timeout") from e
-        rows = [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")]
+    def _begin(self, **note):
+        """Enter one call in the ledger and return its number. The lock is for arms that run side by side: without it two could take the last call."""
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.ledger, "a+") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.seek(0)
+            rows = [json.loads(l) for l in f]
+            n, usd = sum(r["type"] == "call" for r in rows), sum(r.get("list_price_usd") or 0 for r in rows)
+            if n >= self.max_calls:
+                raise CapReached(f"{n} of {self.max_calls} calls are used")
+            if usd >= self.max_usd:
+                raise CapReached(f"{usd:.2f} of {self.max_usd} USD are used")
+            f.write(json.dumps(dict(type="call", n=n + 1, model=self.model, effort=self.effort, **note)) + "\n")
+        return n + 1
+
+    def _command(self, system, pictures):
+        return ["claude", "-p", "--safe-mode", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--output-format", "stream-json", "--verbose", *(["--input-format", "stream-json"] if pictures else []),
+                "--model", self.model, "--effort", self.effort, "--system-prompt", system]
+
+    def _reply(self, n, rows, stderr, usd=0):
+        """The text of a finished call, entered in the ledger and checked. `usd`: what the conversation had cost before this call."""
         start = next((r for r in rows if r.get("subtype") == "init"), {})
         end = next((r for r in rows if r["type"] == "result"), {})
         models = sorted({r["message"]["model"] for r in rows if r["type"] == "assistant"})
-        self._log(type="reply", n=n + 1, tools=start.get("tools"), mcp=[m["name"] for m in start.get("mcp_servers") or []], models=models, turns=end.get("num_turns"), usage=end.get("usage"),
-                  list_price_usd=end.get("total_cost_usd"), s=round((end.get("duration_ms") or 0) / 1000, 1), error=end.get("is_error", True), text=end.get("result"), stderr=p.stderr[-500:])
+        price = end.get("total_cost_usd")
+        self._log(type="reply", n=n, tools=start.get("tools"), mcp=[m["name"] for m in start.get("mcp_servers") or []], models=models, turns=end.get("num_turns"), usage=end.get("usage"),
+                  list_price_usd=price and round(price - usd, 6), session_usd=price, s=round((end.get("duration_ms") or 0) / 1000, 1), error=end.get("is_error", True), text=end.get("result"), stderr=stderr[-500:])
         if not end or end.get("is_error"):   # login, limit or network trouble: the next call would only be wasted too
-            raise RuntimeError(f"claude -p failed ({p.returncode}): {end.get('result') or p.stderr[-500:]}")
+            raise RuntimeError(f"claude -p failed: {end.get('result') or stderr[-500:]}")
         if start.get("tools") or start.get("mcp_servers"):
             raise RuntimeError(f"the session had tools: {start.get('tools')} {start.get('mcp_servers')}")
         if models != [self.model]:
             raise NoAnswer(f"answered by {models}")
-        reply = end["result"]
+        return end["result"]
+
+    def ask(self, system, content, schema, images=(), **note):
+        """The model's answer, checked against `schema`. `images`: PNG files, shown after the text. They go inline, because without tools it can open no file."""
+        n = self._begin(**note)
+        # --json-schema would hand the model a tool and let it take several turns, so the schema goes into the prompt and is checked here
+        system += "\n\nReply with one JSON object that fits this schema, and nothing else:\n" + json.dumps(schema)
+        if images:
+            content = _line([dict(type="text", text=content), *(picture(Path(p).read_bytes()) for p in images)])
+        with tempfile.TemporaryDirectory() as empty:
+            try:
+                p = self.run(self._command(system, images), input=content, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=empty, env=_env())
+            except subprocess.TimeoutExpired as e:
+                self._log(type="reply", n=n, error="timeout")
+                raise NoAnswer("timeout") from e
+        reply = self._reply(n, [json.loads(l) for l in p.stdout.splitlines() if l.startswith("{")], p.stderr)
         try:
             answer = json.loads(reply[reply.index("{"):reply.rindex("}") + 1])   # it may come in a code fence
             check_args(answer, schema, "the answer")
@@ -319,3 +355,41 @@ class Frontier:
                 tries.append(dict(answer=answer, error=str(e)))
                 told = f"{text(f)}\n\nYOUR LAST ANSWER\n{json.dumps(answer)}\n\nIt was refused: {e}\nCorrect that and answer in full again."
         return None, None, tries
+
+
+class Talk:
+    """One open conversation over `claude -p`, for a model that keeps its history. Every message is a call in the ledger of `frontier`. No tools either."""
+
+    def __init__(self, frontier, system, popen=subprocess.Popen, **note):
+        self.frontier, self.note, self.usd = frontier, note, 0
+        self.empty, self.err = tempfile.TemporaryDirectory(), tempfile.TemporaryFile("w+")
+        self.p = popen(frontier._command(system, True), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err, text=True, cwd=self.empty.name, env=_env())
+
+    def say(self, blocks):
+        n, rows = self.frontier._begin(**self.note), []
+        late = threading.Timer(TIMEOUT_S, self.p.kill)
+        late.start()
+        try:
+            self.p.stdin.write(_line(blocks))
+            self.p.stdin.flush()
+            for l in self.p.stdout:
+                if l.startswith("{"):
+                    rows.append(json.loads(l))
+                    if rows[-1]["type"] == "result":
+                        break
+        except BrokenPipeError:   # it has ended; _reply says why
+            pass
+        finally:
+            late.cancel()
+        self.err.seek(0)
+        spent, self.usd = self.usd, next((r.get("total_cost_usd") or self.usd for r in rows if r["type"] == "result"), self.usd)   # the price reported is that of the conversation so far
+        return self.frontier._reply(n, rows, self.err.read(), spent)
+
+    def close(self):
+        self.p.stdin.close()
+        try:
+            self.p.wait(10)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+        self.empty.cleanup()
+        self.err.close()
