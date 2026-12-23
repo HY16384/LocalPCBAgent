@@ -42,6 +42,12 @@ class Step4(unittest.TestCase):
             p3_arms.job("nrf-core", "engine", 0)
             self.assertEqual({len(c.args[3]["violations"]) for c in m["critic"].engine.call_args_list}, {211})
 
+    def test_a_pour_outlined_with_arcs_keeps_its_outline(self):
+        from pcb_agent.board import Board
+        with tempfile.TemporaryDirectory() as tmp:
+            (p := Path(tmp) / "b.kicad_pcb").write_text('(kicad_pcb (zone (net "V") (layer "F.Cu") (polygon (pts (xy 0 0) (arc (start 1 0) (mid 2 1) (end 1 2)) (xy 0 2)))))')
+            self.assertEqual(Board(p).pours, [("V", ["F.Cu"], [(0, 0), (1, 0), (2, 1), (1, 2), (0, 2)])])
+
     def test_a_demo_is_copied_with_its_sheets_and_repaired_once(self):
         import b2_blocks
         pcb = ('(kicad_pcb (footprint "a" (layer "B.Cu") (at 5 5 90) (pad "1" smd rect (at 1 0 90) (size 2 1)))(footprint "b" (layer "F.Cu") (at 0 0) (fp_line (layer "F.CrtYd")))'

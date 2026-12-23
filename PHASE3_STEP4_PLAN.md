@@ -49,6 +49,7 @@ Neither reroute added an error. The facts name every movable part, give none of 
 - **Spec:** Claude writes one per block and seed, as in Phase 2, and both arms work by it. This favours the engine, which gets Claude's reading of the circuit for free.
 - **No wiggle.** It moved nothing in step 2.
 - **Frozen:** engine, prompts and limits as at `305d9a1`, with one addition: `facts()` can now say that a chip belongs to the block but stays, with its pins (U5 on `nrf-core`). The commit that adds it, with the board preparation and the runner, is the freeze commit. The facts of blocks without such a chip do not change by a character. If a bug forces a later change, both arms are run again on that block.
+- **Changed after the freeze (`ecc0041`), once:** two pours of the feather are outlined with arcs only. The parser read arcs as nothing, and drawing the first picture crashed both `nrf-core` drafts before they sent a request. It now reads them. This happened before any engine run on `nrf-core`, so all its runs use the fix, and `openair-max` has no such pour.
 
 ## 3. Scoring rules, fixed before the first run
 

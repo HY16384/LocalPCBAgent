@@ -101,7 +101,7 @@ class Board:
                 if name and not teardrop and not kids(n, "keepout"):
                     self.zone_nets.add(name)
                     for poly in kids(n, "polygon"):
-                        pts = [(float(x[1]), float(x[2])) for x in kids(kids(poly, "pts")[0], "xy")]
+                        pts = [tuple(map(float, q)) for x in kids(poly, "pts")[0][1:] for q in ([x[1:3]] if x[0] == "xy" else [val(x, e) for e in ("start", "mid", "end")])]
                         self.pours.append((name, val(n, "layers") or val(n, "layer") or [], pts))
             elif n[0] == "footprint":
                 self._footprint(n, net)
