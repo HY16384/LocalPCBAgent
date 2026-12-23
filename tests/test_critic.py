@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from pcb_agent import critic, manager
+from pcb_agent.board import Board
 from pcb_agent.project import copy_project
 from pcb_agent.search import Layout
 from pcb_agent.spec import Spec
@@ -70,10 +71,11 @@ class CriticTest(unittest.TestCase):
         """Round 1 finds nothing better: board and spec stay, and round 2 hears what was tried. Round 2 does; round 3 goes on from there and is done."""
         first, second = dict(ASK, route_first=["FB"]), dict(ASK, decouple=[dict(part="C2", serves="U2")])
         c = Claude(*map(json.dumps, (first, second, dict(ASK, done=True))))
-        ran = []
+        ran, seeds = [], []
 
         def engine(folder, out, spec, start_drc, seconds, seed, nudge):
             ran.append((Path(folder), spec, nudge))
+            seeds.append(seed)
             copy_project(folder, out / "best")
             board = out / "best/b.kicad_pcb"
             board.write_text(board.read_text() + "\n" * len(ran))
@@ -84,6 +86,7 @@ class CriticTest(unittest.TestCase):
         self.assertEqual([f for f, *_ in ran], [self.dir, self.dir])   # round 2 starts from the first board again
         self.assertEqual((ran[1][1]["route_first"], ran[1][1]["decouple"]["C2"]), (["SW"], "U2"))
         self.assertEqual([n for *_, n in ran], [[], ["C2"]])
+        self.assertEqual(len(set(seeds)), 2)   # a round with much the same spec must not lay out the same boards again
         told = [json.loads(k["input"])["message"]["content"][0]["text"] for k in c.sent]
         self.assertEqual(["ALREADY TRIED" in t for t in told], [False, True, False])
         self.assertEqual(json.loads((out / "spec.json").read_text()), ran[1][1])
@@ -91,6 +94,24 @@ class CriticTest(unittest.TestCase):
         out, spent = self.dir / "out2", manager.Frontier(self.dir / "u.jsonl", 3, run=c)
         self.assertEqual(critic.improve(spent, self.dir, self.spec, self.facts(), CLEAN, out, lambda pcb: CLEAN, run=engine)[0]["answer"], "3 of 3 calls are used")
         self.assertTrue((out / "best/b.kicad_pcb").exists())
+
+    def test_a_keepout_the_better_board_ignores_is_dropped(self):
+        """The polish improved the tracks but no part left the first box: that box goes, the empty one and the net order stay, and round 2 hears of it."""
+        x, y = Board(self.dir / "b.kicad_pcb").poses["C2"][:2]
+        inside, empty = [x - 1, y - 1, x + 1, y + 1], [20, 5, 22, 7]
+        ask = dict(ASK, route_first=["FB"], keepout=[dict(zip(("x0", "y0", "x1", "y1"), k), why="") for k in (inside, empty)])
+        c = Claude(json.dumps(ask), json.dumps(dict(ASK, done=True)))
+
+        def engine(folder, out, *_):
+            copy_project(folder, out / "best")
+            return (0, 0, 0, 0, 100), (0, 0, 0, 0, 90)
+        out = self.dir / "out"
+        log = critic.improve(manager.Frontier(self.dir / "u.jsonl", 9, run=c), self.dir, self.spec, self.facts(), CLEAN, out, lambda pcb: CLEAN, run=engine)
+        self.assertEqual((log[0]["kept"], log[0]["unmet"]), (True, [inside]))
+        spec, told = json.loads((out / "spec.json").read_text()), json.loads(c.sent[1]["input"])["message"]["content"][0]["text"]
+        self.assertEqual((spec["scope"]["keepout"], spec["route_first"]), ([empty], ["FB"]))
+        self.assertIn(json.dumps(dict(keepout=[inside]))[:-1], told)
+        self.assertIn("ALREADY TRIED", told)
 
 
 if __name__ == "__main__":

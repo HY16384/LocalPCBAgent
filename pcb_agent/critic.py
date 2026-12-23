@@ -2,6 +2,7 @@
 
 Each round is one request without history: the facts, the spec, a report and pictures of the best board so far. The answer may only add to the spec.
 The engine then goes on from that board under the new spec, and both are kept only if it finds a better board, so a bad patch costs time and nothing else.
+A keepout stays in the spec only if the better board's parts really left it.
 """
 import copy
 import json
@@ -15,8 +16,8 @@ from .evaluate import problems, score, triage
 from .loop import Harness, Limits
 from .manager import CapReached, NoAnswer, _list, _mm, _object, _text
 from .project import board_file, copy_project
-from .search import Layout, Search
-from .spec import Spec
+from .search import Layout, Search, _shape
+from .spec import Spec, clear_of
 from .tools import Tools
 
 ROUNDS, TRIES, SIZE, WORST = 2, 2, 1400, 8   # TRIES: the first answer and one corrected one; WORST: nets listed
@@ -138,6 +139,12 @@ def engine(folder, out, spec, start_drc, seconds, seed, nudge=()):
     return tuple(r["start"]), tuple(r["best"])
 
 
+def unmet(folder, refs, boxes):
+    """The keepout boxes one of `refs` still stands in. The engine moves no part into a box, but its polish can improve a board whose parts never left one."""
+    b = Board(board_file(folder))
+    return [k for k in boxes if not all(clear_of([k], *_shape(b, r, b.poses[r][:2], 0)) for r in refs)]
+
+
 def improve(frontier, folder, spec, f, start_drc, out, drc, rounds=ROUNDS, seconds=900, seed=0, run=engine, **note):
     """Up to `rounds` of review and engine. `out` gets log.json, the runs, and the best board and its spec in best/ and spec.json."""
     out, folder, tried, log = Path(out), Path(folder), [], []
@@ -149,10 +156,15 @@ def improve(frontier, folder, spec, f, start_drc, out, drc, rounds=ROUNDS, secon
             answer, new = str(e), None
         log.append(dict(round=k, answer=answer, spec=new))
         if new:
-            before, best = run(folder, out / f"round{k}", new, start_drc, seconds, seed, [d["part"] for d in answer["decouple"]])
+            before, best = run(folder, out / f"round{k}", new, start_drc, seconds, seed + 100 * k, [d["part"] for d in answer["decouple"]])
             log[-1].update(before=before, best=best, kept=best < before)
             if best < before:
-                folder, spec, tried = out / f"round{k}" / "best", new, []
+                folder, old, tried = out / f"round{k}" / "best", spec["scope"].get("keepout", []), []
+                spec, scope = new, new["scope"]
+                if stuck := unmet(folder, scope["allowed_refs"], scope["keepout"][len(old):]):   # better tracks on the old placement: these boxes did not do that
+                    spec = {**new, "scope": {**scope, "keepout": [k for k in scope["keepout"] if k not in stuck]}}
+                    log[-1]["unmet"] = stuck
+                    tried.append(dict(keepout=stuck, result="no layout that keeps these boxes clear beat this placement, so they are not in the spec"))
             else:
                 tried.append({x: answer[x] for x in ("decouple", "apart", "keepout", "route_first")})
         (out / "log.json").write_text(json.dumps(log, indent=1))
