@@ -135,3 +135,19 @@ Own cost = routing of the block plus the tidiness penalty, in mm, lower is bette
 - **On `mixer-ref` 1 the critic named the right move** (R1 to the left, C3 beside IC1.8). The spec can only forbid places, so two keepouts did not get there. The score would have refused it too: A's layout, with C3 there, costs 14 mm more.
 
 Limits: 3 small blocks, one reviewer, one ranking. These boards are now tuning boards: a change made because of them needs new boards to confirm it.
+
+## 9. Follow-up: arm A, then the engine cleans up the routing only
+
+`scripts/p2_cleanup.py`, no Claude calls, 14 minutes for six boards. `Scripted` reroutes one to three nets at a time under arm A's spec, a change that does not lower the score is taken back, and no part moves.
+
+| Block, seed | Own cost before | After | Change | Blind choice |
+|---|---|---|---|---|
+| `cold-uart` 0 | 276.2 | 276.2 | none | same board |
+| `cold-uart` 1 | 299.6 | 283.2 | -5.5%, vias 2 to 1 | after |
+| `mixer-ref` 0 | 299.9 | 296.5 | -1.1% | after |
+| `mixer-ref` 1 | 300.4 | 295.4 | -1.7% | after |
+| `pic-boost` 0 | 249.9 | 249.9 | none | same board |
+| `pic-boost` 1 | 234.3 | 234.3 | none | same board |
+
+- **Safe and slightly useful:** it never made a board worse, and the reviewer chose the cleaned board in all 3 pairs that differ. Three pairs are too few to be sure.
+- **It does not close the gap in length.** Most of that comes from where the parts sit.
