@@ -4,7 +4,7 @@ theme: default
 lang: ja
 size: 16:9
 paginate: true
-footer: "AIエージェントによるPCB自動レイアウトについて"
+footer: "AIエージェントによるPCBレイアウト設計"
 style: |
   /* 赤と青は基板の配線層（表・裏）専用。強調は基板の緑 --accent だけ、金 --gold はビアとパッドだけに使う */
   /* 2枚目の回路図は、層の色と混同しないよう 電源=紫・信号=緑・GND=黒 */
@@ -230,7 +230,7 @@ style: |
 <!-- _paginate: false -->
 <!-- _footer: "" -->
 
-# AIエージェントによる<br>PCB自動レイアウト設計について
+# AIエージェントによる<br>PCBレイアウト設計
 
 <p><span class="lead key">LLMを使って効率的かつ高品質な配置配線を実現できるか？</span><br>Local LLM・ツール・モデルの組み合わせの比較から見えたこと</p>
 
