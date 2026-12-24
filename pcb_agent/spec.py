@@ -1,5 +1,6 @@
-"""Hybrid Layout Spec: the Manager's rules. So far: the edit scope, minimum widths and differential pairs."""
+"""Hybrid Layout Spec: the Manager's rules. The edit scope, minimum widths, differential pairs, nets kept apart, routing order and placement hints."""
 import collections
+import copy
 import dataclasses
 import fnmatch
 import json
@@ -7,7 +8,8 @@ import math
 import re
 from pathlib import Path
 
-from .board import pair_partner, point_to_track, track_length
+from .board import Pad, overlap, pair_partner, point_to_track, track_length
+from .clean import owned
 
 # Without a scope, only these parts may move. Shifting a connector, microphone or mounting hole can
 # shorten a trace and still ruin the product, and boards rarely lock such parts.
@@ -16,11 +18,23 @@ MOVABLE = re.compile(r"(R|C|L|FB)\d+")
 POWER_NAME = re.compile(r"(?!.*(^|[/_])(EN|FB|SS|PG|MODE)_)(.*/)?([A-Z]+_)?([+-]?\d+V\d*(_[A-Z]+)?|[+-]?\d+\.\d+V|V(CC|DD|BAT|IN|BUS|SYS|OUT|ANA)\w*|B[+-]|BAT[+-]?|SW|PMID)", re.I)
 
 
+def within(box, pt):
+    return box[0] <= pt[0] <= box[2] and box[1] <= pt[1] <= box[3]
+
+
+def clear_of(keepout, pads, yard):
+    """Whether a part stands outside every keepout box: its courtyard, or its pads if it has none."""
+    boxes = [Pad("", "", "", (x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0, 0, []) for x0, y0, x1, y1 in keepout]
+    return not any(overlap(p, k) for k in boxes for p in ([yard] if yard else pads))
+
+
 @dataclasses.dataclass
 class Scope:
     allowed_refs: list | None = None
     allowed_nets: list | None = None
-    allowed_bbox: list | None = None
+    allowed_bbox: list | None = None   # where new copper may go, and parts too unless place_bbox is given
+    place_bbox: list | None = None     # where parts may go: a rail that feeds a far IC needs more room for its tracks than the parts do
+    keepout: list = dataclasses.field(default_factory=list)   # boxes no movable part's courtyard may overlap, such as a bus corridor; tracks may cross them
 
     def check(self, b):
         bad = [r for r in self.allowed_refs or [] if r not in b.poses] + [n for n in self.allowed_nets or [] if n not in b.pads]
@@ -29,10 +43,18 @@ class Scope:
         outside = [n for n in self.allowed_nets or [] if any(not self.inside((p.x, p.y)) for p in b.pads[n])]
         if outside:
             raise ValueError(f"allowed_nets with pads outside allowed_bbox can never be rerouted: {outside}")
+        if self.place_bbox and not (self.inside(self.place_bbox[:2]) and self.inside(self.place_bbox[2:])):
+            raise ValueError("place_bbox must lie inside allowed_bbox")
+        if bad := [k for k in self.keepout if len(k) != 4 or not (k[0] < k[2] and k[1] < k[3])]:
+            raise ValueError(f"keepout boxes must be [x0, y0, x1, y1] with x0 < x1 and y0 < y1: {bad}")
 
     def inside(self, pt):
-        return not self.allowed_bbox or (self.allowed_bbox[0] <= pt[0] <= self.allowed_bbox[2]
-                                         and self.allowed_bbox[1] <= pt[1] <= self.allowed_bbox[3])
+        return not self.allowed_bbox or within(self.allowed_bbox, pt)
+
+    def holds(self, pt):
+        """Whether a pad may stand here, as far as the box goes; see clear_of for the keepouts."""
+        box = self.place_bbox or self.allowed_bbox
+        return not box or within(box, pt)
 
     def can_move(self, ref):
         return ref in self.allowed_refs if self.allowed_refs is not None else bool(MOVABLE.fullmatch(ref or ""))
@@ -143,6 +165,54 @@ class DiffPair:
         return out
 
 
+APART_FREE = 1.5   # mm around a net's own pads where Apart doesn't look, as KRT's --keep-away-free: a pin must be able to leave its package
+
+
+@dataclasses.dataclass
+class Apart:
+    """Tracks and vias of two nets stay at least mm apart, edge to edge on the same layer, such as a buck's FB and SW.
+    Pads don't count, and neither does copper within APART_FREE of its own net's pads: an IC's pins sit closer than any such rule."""
+    a: str
+    b: str
+    mm: float
+
+    @property
+    def nets(self):
+        return [self.a, self.b]
+
+    def gap(self, b):
+        """(closest edge-to-edge distance in mm, where), or (inf, None) while either net has no copper outside its pads' free radius."""
+        best = (math.inf, None)
+        for net, other in ((self.a, self.b), (self.b, self.a)):
+            pads, theirs = b.pads.get(net, []), [c for c in b.copper if c.net == other]
+            for c in (c for c in b.copper if c.net == net):
+                for pt in _samples(c):
+                    if any(math.dist(pt, (p.x, p.y)) < APART_FREE for p in pads):
+                        continue
+                    for o in theirs:
+                        if c.layer and o.layer and c.layer != o.layer:
+                            continue   # a via has no layer: it is on all of them
+                        d = point_to_track(pt, o) - (c.size + o.size) / 2
+                        if d < best[0]:
+                            best = (d, pt)
+        return best
+
+    def violations(self, b, net=None):
+        d, at = self.gap(b)
+        if d >= self.mm - 1e-6:
+            return []
+        return [(round(self.mm - d, 3), f"apart: {self.a} and {self.b} come {max(d, 0):.2f} mm close near ({at[0]:.1f}, {at[1]:.1f}) (limit {self.mm} mm)")]
+
+
+def _samples(c, step=.1):
+    """Points every `step` mm along a track's centre line (arcs along their chord, as elsewhere here); a via's centre."""
+    if c.kind == "via":
+        return [c.points[0]]
+    (ax, ay), (bx, by) = c.points
+    n = max(1, round(track_length(c) / step))
+    return [(ax + i / n * (bx - ax), ay + i / n * (by - ay)) for i in range(n + 1)]
+
+
 def _meet(a, b):
     """Points where two pieces of copper join, with the layer."""
     if a.layer and b.layer and a.layer != b.layer:
@@ -159,6 +229,17 @@ def _touch(a, b, where=lambda q, layer: True):
     return any(where(*m) for m in _meet(a, b))
 
 
+def hole_gap(dru):
+    """The largest distance between two holes that a .kicad_dru asks for, in mm; 0 if it says nothing. KRT follows the file's other rules, but takes this
+    one from the project settings. It gets one value for all, so a rule for some nets only holds for every via: stricter than needed, never a new error."""
+    text, mm = re.sub(r"^\s*#.*", "", dru, flags=re.M), {"mm": 1, "um": .001, "mil": .0254, "in": 25.4}
+    rules = re.findall(r"\(constraint\s+hole_to_hole\b(?:\s*\((?:opt|max)[^)]*\))*\s*\(min\s+([^)]*)\)", text)
+    try:
+        return max((float(m[1]) * mm[m[2]] for r in rules for m in [re.fullmatch(r'"?([\d.]+)\s*(mm|um|mil|in)"?\s*', r)]), default=0)
+    except TypeError as e:
+        raise ValueError(f"cannot read the hole_to_hole rules of the .kicad_dru: {rules}") from e
+
+
 class Classes:
     """Default track widths from the project's net classes. KiCad treats these as defaults, not minimums."""
 
@@ -168,17 +249,26 @@ class Classes:
         s = data.get("net_settings") or {}
         self.width_of = {c["name"]: c.get("track_width") for c in s.get("classes") or []}
         self.clearance_of = {c["name"]: c.get("clearance") for c in s.get("classes") or []}
+        self.via_of = {c["name"]: (c["via_diameter"], c["via_drill"]) for c in s.get("classes") or [] if c.get("via_diameter")}
         self.priority = {c["name"]: c.get("priority", 0) for c in s.get("classes") or []}
         self.patterns = [(p["pattern"], p["netclass"]) for p in s.get("netclass_patterns") or []]
         self.assigned = s.get("netclass_assignments") or {}
         self.default = self.width_of.get("Default")
-        self.board_min = ((data.get("board") or {}).get("design_settings") or {}).get("rules", {}).get("min_track_width", 0)
+        rules = ((data.get("board") or {}).get("design_settings") or {}).get("rules", {})
+        self.board_min, self.edge = rules.get("min_track_width", 0), rules.get("min_copper_edge_clearance", .2)
+        dru = Path(pcb).with_suffix(".kicad_dru")
+        gap = hole_gap(dru.read_text()) if dru.exists() else 0
+        self.hole_gap = gap if gap > rules.get("min_hole_to_hole", 0) else None   # mm between two holes, where the board's own rules ask for more than its settings
 
     def width(self, net):
         return self._value(net, self.width_of)
 
     def clearance(self, net):
         return self._value(net, self.clearance_of) or 0
+
+    def via(self, net):
+        """(diameter, drill) of the net class's via."""
+        return self._value(net, self.via_of) or (.6, .3)
 
     def _value(self, net, table):
         # ponytail: wildcard patterns only. KiCad also accepts regular expressions; add them if a project uses one.
@@ -194,17 +284,27 @@ class Spec:
     no_width_rule: list = dataclasses.field(default_factory=list)   # nets the Manager confirms need no width rule
     diff_pair: list = dataclasses.field(default_factory=list)
     no_pair_rule: list = dataclasses.field(default_factory=list)    # nets whose names look like pairs but aren't
+    apart: list = dataclasses.field(default_factory=list)
+    route_first: list = dataclasses.field(default_factory=list)     # nets the router takes before all others, in this order
+    macro_hints: list = dataclasses.field(default_factory=list)     # [{"ref", "near": pad, "side"}]: where Mover puts a part first; soft
+    decouple: dict = dataclasses.field(default_factory=dict)        # {"C210": "U4.5" or "U4"}: the pin or IC a part serves; clean.py measures its stray distance to it
+    cleanliness: bool = False                                       # add the penalty in clean.py to the routing cost. Off for older tasks, so their scores stay comparable
     goal: str = ""                                                  # shown to the model, never scored
     declared: bool = False                                          # False when the run has no spec file
 
     @classmethod
     def load(cls, path):
-        d = json.loads(Path(path).read_text())
+        return cls.parse(json.loads(Path(path).read_text()))
+
+    @classmethod
+    def parse(cls, d):
+        d = copy.deepcopy(d)
         if d.pop("version", None) != 1:
             raise ValueError("the spec needs \"version\": 1")
         hard = d.pop("hard_constraints", {})
         spec = cls(Scope(**d.pop("scope", {})), [NetWidth(**r) for r in hard.pop("net_width", [])], hard.pop("no_width_rule", []),
-                   [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), d.pop("goal", ""), True)
+                   [DiffPair(**r) for r in hard.pop("diff_pair", [])], hard.pop("no_pair_rule", []), [Apart(**r) for r in hard.pop("apart", [])],
+                   d.pop("route_first", []), d.pop("macro_hints", []), d.pop("decouple", {}), d.pop("cleanliness", False), d.pop("goal", ""), True)
         for k in ("design_intent", "macro_floorplan"):   # not used yet
             d.pop(k, None)
         if d or hard:
@@ -239,6 +339,21 @@ class Spec:
                 raise ValueError(f"diff_pair {r.nets}: width and gap must be positive, and the limits can't be negative")
             if r.gap_mm < (c := max(classes.clearance(n) for n in r.nets)):
                 raise ValueError(f"diff_pair {r.nets}: gap_mm is below the project's {c} mm clearance, so KRT would widen it")
+        for r in self.apart:
+            if r.a == r.b or not {r.a, r.b} <= b.pads.keys() or not r.mm > 0:
+                raise ValueError(f"apart {r.nets}: needs two different nets on the board and mm > 0")
+        if bad := [n for n in self.route_first if n not in b.pads]:
+            raise ValueError(f"route_first names nets that are not on the board: {bad}")
+        pads = {f"{p.ref}.{p.name}" for ps in b.pads.values() for p in ps}
+        by_ref = collections.defaultdict(list)
+        for p in (p for ps in [*b.pads.values(), b.loose] for p in ps):
+            by_ref[p.ref].append(p)
+        if bad := {r: o for r, o in self.decouple.items() if not self.scope.can_move(r) or len(by_ref.get(r, ())) != 2 or not owned(b, by_ref[r], by_ref, o)}:
+            raise ValueError(f"decouple {bad}: needs a movable two-pad part, and an IC or a pin (U4 or U4.5) that shares a net with it other than ground")
+        for h in self.macro_hints:
+            if (set(h) - {"ref", "near", "side"} or h.get("ref") not in b.poses or not self.scope.can_move(h["ref"]) or h.get("near") not in pads
+                    or h["near"].rsplit(".", 1)[0] == h["ref"] or h.get("side") not in (None, "N", "S", "E", "W")):
+                raise ValueError(f"macro_hint {h}: needs a movable part on the board, a pad of another part and side N, S, E or W (or none)")
         if bad := [n for n in self.no_pair_rule if n not in b.pads or self.pair(n)]:
             raise ValueError(f"no_pair_rule names unknown nets or nets that have a rule: {bad}")
         if self.declared and (missing := self.undecided_pairs(b)):
@@ -279,4 +394,5 @@ class Spec:
     def violations(self, b, net=None):
         """[(length in mm, description)] for one net, or for every net with a rule."""
         return [v for r in self.net_width for n in r.nets if net in (None, n) for v in r.violations(b, n)] \
-            + [v for r in self.diff_pair if net is None or net in r.nets for v in r.violations(b)]
+            + [v for r in self.diff_pair if net is None or net in r.nets for v in r.violations(b)] \
+            + [v for r in self.apart if net is None or net in r.nets for v in r.violations(b)]

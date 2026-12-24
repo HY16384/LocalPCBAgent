@@ -4,7 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 KRT = ROOT / "third_party/KiCadRoutingTools"
-CLI = "/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli"
+CLI = shutil.which("kicad-cli") or "kicad-cli"
 SIBLINGS = (".kicad_pro", ".kicad_dru")
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()]+')
 

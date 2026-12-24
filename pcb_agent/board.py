@@ -1,9 +1,12 @@
 """Independent .kicad_pcb reader and copper remover. It deliberately shares no code with the router it checks."""
 import collections
+import functools
 import math
 import re
 from pathlib import Path
 
+SHAPES = ("fp_line", "fp_rect", "fp_poly", "fp_circle", "fp_arc", "fp_curve")   # not fp_text, which also sits on the Fab layer
+RAIL_PADS = 4   # a net with more pads than this is a shared rail, such as +1V8
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[()]|[^\s()]+')
 
 
@@ -21,6 +24,18 @@ def sexpr(text):
     if len(stack) != 1:
         raise ValueError("unbalanced s-expression")
     return stack[0][0]
+
+
+def unlock(pcb, nets):
+    """Take the lock off every track and via of these nets in the board file: how many there were."""
+    b = Board(pcb)
+    if unknown := [n for n in nets if n not in b.pads]:
+        raise ValueError(f"no such nets on the board: {unknown}")
+    text, held = b.text, [c for c in b.copper if c.locked and c.net in nets]
+    for (a, z) in sorted((c.span for c in held), reverse=True):
+        text = text[:a] + re.sub(r"\s*\(locked yes\)", "", text[a:z]) + text[z:]
+    Path(pcb).write_text(text)
+    return len(held)
 
 
 def kids(node, name):
@@ -55,12 +70,20 @@ class Pad(collections.namedtuple("Pad", "ref name net x y w h angle layers")):
 Copper = collections.namedtuple("Copper", "span net kind points mid layer size locked")
 
 
+def key(c):
+    """A copper item without its place in the file, so boards can be compared."""
+    return c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size
+
+
 class Board:
     def __init__(self, path):
         self.text = Path(path).read_text()
         self.copper, self.poses = [], {}
-        self.yards = {}   # ref: its courtyard as a box, in the form of a pad
+        self.yards, self.bodies = {}, {}   # ref: its courtyard / its body (the Fab layer) as a box, in the form of a pad
+        self.kinds, self.values = {}, {}   # ref: footprint name / the part's value
+        self.locked = set()   # refs of locked footprints
         self.zone_nets, self.pads, self.loose = set(), collections.defaultdict(list), []   # loose: pads without a net
+        self.pours = []   # (net, layers, outline points) of each pour
         t = re.search(r"\(general\s*\(thickness ([\d.]+)", self.text)
         self.thickness = float(t[1]) if t else 1.6
         names, nodes = {}, []
@@ -89,6 +112,9 @@ class Board:
                 name = (val(n, "net_name") or [net(n)])[0]
                 if name and not teardrop and not kids(n, "keepout"):
                     self.zone_nets.add(name)
+                    for poly in kids(n, "polygon"):
+                        pts = [tuple(map(float, q)) for x in kids(poly, "pts")[0][1:] for q in ([x[1:3]] if x[0] == "xy" else [val(x, e) for e in ("start", "mid", "end")])]
+                        self.pours.append((name, val(n, "layers") or val(n, "layer") or [], pts))
             elif n[0] == "footprint":
                 self._footprint(n, net)
 
@@ -96,18 +122,24 @@ class Board:
         ref = reference(f)
         x, y, rot = ([float(v) for v in val(f, "at")] + [0.0])[:3]
         self.poses[ref] = (x, y, rot, val(f, "layer")[0])
+        self.kinds[ref] = f[1]
+        self.values[ref] = next((p[2] for p in kids(f, "property") if p[1] == "Value"), "")
+        if val(f, "locked") == ["yes"]:
+            self.locked.add(ref)
         c, s = math.cos(math.radians(rot)), math.sin(math.radians(rot))
-        pts = [tuple(float(v) for v in q[1:3]) for k in f if isinstance(k, list) and str(k[0]).startswith("fp_") and (val(k, "layer") or [""])[0].endswith(".CrtYd")
-               for q in [*(e for e in k[1:] if isinstance(e, list) and e[0] in ("start", "mid", "end")), *(e for pts in kids(k, "pts") for e in kids(pts, "xy"))]]
-        for k in kids(f, "fp_circle"):
-            if (val(k, "layer") or [""])[0].endswith(".CrtYd"):
-                (cx, cy), end = (tuple(map(float, val(k, v)[:2])) for v in ("center", "end"))
-                r = math.dist((cx, cy), end)
-                pts += [(cx - r, cy - r), (cx + r, cy + r)]
-        if pts:
-            (x0, y0), (x1, y1) = map(min, zip(*pts)), map(max, zip(*pts))
-            px, py = (x0 + x1) / 2, (y0 + y1) / 2
-            self.yards[ref] = Pad(ref, "", "", x + px * c + py * s, y - px * s + py * c, x1 - x0, y1 - y0, rot, [val(f, "layer")[0]])
+        for found, layer in ((self.yards, ".CrtYd"), (self.bodies, ".Fab")):
+            pts = []
+            for k in (k for k in f if isinstance(k, list) and k[0] in SHAPES and (val(k, "layer") or [""])[0].endswith(layer)):
+                if k[0] == "fp_circle":
+                    (cx, cy), end = (tuple(map(float, val(k, v)[:2])) for v in ("center", "end"))
+                    r = math.dist((cx, cy), end)
+                    pts += [(cx - r, cy - r), (cx + r, cy + r)]
+                else:
+                    pts += [tuple(map(float, q[1:3])) for q in [*(e for v in ("start", "mid", "end") for e in kids(k, v)), *(e for ps in kids(k, "pts") for e in kids(ps, "xy"))]]
+            if pts:
+                (x0, y0), (x1, y1) = map(min, zip(*pts)), map(max, zip(*pts))
+                px, py = (x0 + x1) / 2, (y0 + y1) / 2
+                found[ref] = Pad(ref, "", "", x + px * c + py * s, y - px * s + py * c, x1 - x0, y1 - y0, rot, [val(f, "layer")[0]])
         for p in kids(f, "pad"):
             if val(p, "at") and val(p, "size"):
                 px, py, pr = ([float(v) for v in val(p, "at")] + [0.0])[:3]
@@ -139,9 +171,14 @@ class Board:
                 break
         return sum(w * l for w, l in by.items()) / total, by.most_common(1)[0][0], narrow
 
+    @functools.cached_property
+    def edges(self):
+        """The board edge as line pieces, read once per board."""
+        return [uv for way in outline(self) for uv in zip(way, way[1:])]
+
     def counts(self):
         """Copper as a multiset, ignoring file order and track direction."""
-        return collections.Counter((c.net, c.kind, tuple(sorted(c.points)), c.mid, c.layer, c.size) for c in self.copper)
+        return collections.Counter(map(key, self.copper))
 
     def without(self, doomed):
         text = self.text
@@ -149,12 +186,13 @@ class Board:
             text = text[:start] + text[end:]
         return text
 
-    def local_zone_copper(self, ref):
-        """Zone-net tracks and vias that serve only this part's pads."""
+    def local_zone_copper(self, *refs):
+        """Zone-net tracks and vias that serve only these parts' pads. Parts that move together must be asked about together: a track between two of them
+        serves neither alone, and once stayed behind as a dead stub that counted as open."""
         gone = {}
-        for net in self.nets_of(ref) & self.zone_nets:
-            mine = [p for p in self.pads[net] if p.ref == ref]
-            others = [p for p in self.pads[net] if p.ref != ref]
+        for net in set().union(*map(self.nets_of, refs)) & self.zone_nets:
+            mine = [p for p in self.pads[net] if p.ref in refs]
+            others = [p for p in self.pads[net] if p.ref not in refs]
             live = [c for c in self.copper if c.net == net and not c.locked]
             front = [c for c in live if any(p.covers(q, c.layer) for p in mine for q in c.points)]
             while front:
@@ -232,6 +270,12 @@ def outline(b):
                 yield at
 
 
+def inside(pt, poly):
+    """Whether a point lies inside a closed outline, by the edges crossed on the way out."""
+    x, y = pt
+    return sum((v > y) != (n > y) and x < u + (y - v) * (m - u) / (n - v) for (u, v), (m, n) in zip(poly, poly[1:] + poly[:1])) % 2 == 1
+
+
 def overlap(p, q):
     """Do two pads, taken as rectangles, overlap?"""
     def axes(r):
@@ -264,3 +308,25 @@ def ideal_length(pads):
         for q in todo:
             best[id(q)] = min(best[id(q)], dist(p, q))
     return total
+
+
+def spanning(pads):
+    """Pad pairs of the shortest tree that joins them all."""
+    joined, todo, out = pads[:1], list(pads[1:]), []
+    while todo:
+        p, q = min(((p, q) for p in joined for q in todo), key=lambda pq: math.dist(pq[0][3:5], pq[1][3:5]))
+        out.append((p, q))
+        joined.append(q)
+        todo.remove(q)
+    return out
+
+
+def flylines(b, parts):
+    """(net, pad, pad, whether a movable part is at either end) for every signal connection. Pours and shared rails have none: they would hide the rest."""
+    return [(n, p, q, p.ref in parts or q.ref in parts) for n, ps in b.pads.items() if n not in b.zone_nets and 2 <= len(ps) <= RAIL_PADS for p, q in spanning(ps)]
+
+
+def segments_cross(a, b, c, d):
+    ccw = lambda u, v, w: (v[0] - u[0]) * (w[1] - u[1]) - (v[1] - u[1]) * (w[0] - u[0])
+    o1, o2, o3, o4 = ccw(a, b, c), ccw(a, b, d), ccw(c, d, a), ccw(c, d, b)
+    return o1 * o2 < 0 and o3 * o4 < 0

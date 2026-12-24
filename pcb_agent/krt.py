@@ -3,11 +3,12 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 KRT = Path(__file__).resolve().parent.parent / "third_party/KiCadRoutingTools"
-SAFE_ARGS = ["--no-fix-drc-settings", "--escalation", "board", "--keep-input-copper"]
+SAFE_ARGS = ["--no-fix-drc-settings", "--escalation", "off", "--keep-input-copper"]   # "off": same boards as "board" on power, hat and interface, 0-26% faster
 # The pour guard is off because it treats every existing pour as an obstacle: short connections then fail and calls take several
 # times longer. KiCad refills pours around new tracks, and the DRC at the end of a transaction catches a pour that was cut apart.
 # KRT's retry of a failed net gives itself the right to rip up the nets in its way, whatever KICAD_RIP_PREEXISTING says, so it has its own switch.
@@ -20,10 +21,12 @@ def krt(script, *args, safe=True, timeout=300):
     args = [str(a) for a in args]
     if safe and script.startswith("py_router/route"):
         args += SAFE_ARGS
+        if script == "py_router/route.py" and "--defer-audits" not in args:
+            args += ["--defer-audits"]
     t = time.monotonic()
     p = subprocess.Popen([sys.executable, "-X", "utf8", str(KRT / script), *args], stdout=subprocess.PIPE,
                          stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                         env={**os.environ, **(SAFE_ENV if safe else {})})
+                         env={**os.environ, "KICAD_DOCUMENTS_HOME": tempfile.gettempdir(), **(SAFE_ENV if safe else {})})   # KRT starts kicad-cli, which hangs in ~/Documents: see evaluate.drc
     try:
         log, _ = p.communicate(timeout=timeout)
     except BaseException:

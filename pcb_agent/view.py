@@ -1,6 +1,7 @@
 """See what a run did: the board before and after every step, in a browser. It only reads, and follows a run that is still going.
 
     python -m pcb_agent.view            then open http://127.0.0.1:8765
+    python -m pcb_agent.view --host NAME    also answer to NAME, such as a tailnet name behind `tailscale serve`
 """
 import argparse
 import functools
@@ -18,7 +19,8 @@ from .project import board_file, copy_project
 from .render import corners
 
 ROOT = Path(__file__).resolve().parent.parent
-SAVED = ("best", "kept", "reverted_to_best")   # the loop saves a snapshot for these, in order, also when it then goes back
+SAVED = ("best", "kept", "reverted_to_best")   # the loop saves a snapshot for these, in order, also when it then goes back,
+# except a revert the policy asked for: that one has no score and saves nothing
 DRC_LOCK = threading.Lock()
 plain = lambda net: net.replace("{slash}", "/")
 
@@ -29,9 +31,11 @@ def say(r):
     nets = ", ".join(plain(str(n)) for n in a.get("nets") or [a.get("net", "")])
     how = [f"avoiding vias (cost {a['via_cost']:g})"] if isinstance(a.get("via_cost"), (int, float)) and a["via_cost"] > 7.5 else []
     how += ["with layer preferences"] if a.get("layer_costs") else []
-    title = {"place_near": f"Move {a.get('ref')} next to {a.get('pad')}", "place_at": f"Move {a.get('ref')} to ({a.get('x')}, {a.get('y')})",
+    title = {"place_near": f"Move {a.get('ref')} next to {a.get('pad')}" + (f" ({a['side']})" if a.get("side") else ""),
+             "place_at": f"Move {a.get('ref')} to ({a.get('x')}, {a.get('y')})",
              "move_component": f"Move {a.get('ref')} by ({a.get('dx')}, {a.get('dy')}) mm", "rotate_component": f"Turn {a.get('ref')} by {a.get('angle')}°",
-             "rip_up_nets": f"Remove the tracks of {nets}"}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
+             "rip_up_nets": f"Remove the tracks of {nets}",
+             "place_group": "Move " + ", ".join((f"{m.get('ref')} next to {m['pad']}" + (f" ({m['side']})" if m.get("side") else "")) if m.get("pad") else f"{m.get('ref')} to ({m.get('x')}, {m.get('y')})" for m in a.get("moves") or [])}.get(r["tool"], " ".join([f"Reroute {nets}", *how]))
     if r["type"] == "finish_moves":
         title = f"Automatic: route what the moves left open ({nets})"
     elif a.get("route") is False:
@@ -49,9 +53,10 @@ def steps(log):
         if r["type"] in ("edit", "finish_moves"):
             edits.append({**say(r), "note": r.get("note", "")})
         elif r["type"] == "transaction":
-            saved += r["verdict"] in SAVED
+            new = r["verdict"] in SAVED and r["score"] is not None
+            saved += new
             out.append(dict(n=r["n"], verdict=r["verdict"], score=r["score"], best=r["best"], at=r.get("elapsed_s"), problems=r.get("problems") or [],
-                            rules=r.get("constraint_violations") or [], before=now, after=f"{saved:04d}" if r["verdict"] in SAVED else now, edits=edits))
+                            rules=r.get("constraint_violations") or [], before=now, after=f"{saved:04d}" if new else r["snapshot"], edits=edits))
             edits, now = [], r["snapshot"]
     if log and log[-1]["type"] != "finish":   # the transaction in progress: its board is the work folder
         out.append(dict(n=len(out) + 1, verdict="working", score=None, best=out[-1]["best"] if out else log[0]["score"], at=None, problems=[], rules=[], before=now, after="work", edits=edits))
@@ -158,16 +163,22 @@ def answer(path, q):
     if path == "/drc":
         if any(r["live"] for r in runs()):   # KiCad would take time away from the run being measured
             return {"busy": True}
-        with DRC_LOCK:
+        if not DRC_LOCK.acquire(blocking=False):   # waiting would hold one of the browser's few connections, and enough of them freeze the page
+            return {"busy": True}
+        try:
             return faults(pcb, pcb.stat().st_mtime)
+        finally:
+            DRC_LOCK.release()
     raise KeyError(path)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    hosts = {"127.0.0.1", "localhost"}
+
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
         kind, code = "application/json", 200
-        if self.headers.get("Host", "").split(":")[0] not in ("127.0.0.1", "localhost"):   # another web page must not read the boards
+        if self.headers.get("Host", "").split(":")[0] not in self.hosts:   # another web page must not read the boards
             return self.send_error(403)
         try:
             if url.path == "/":
@@ -191,7 +202,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--host", action="append", default=[], help="another name browsers may use to reach this server")
     a = p.parse_args()
+    Handler.hosts = Handler.hosts | set(a.host)
     print(f"open http://127.0.0.1:{a.port}", flush=True)
     http.server.ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
 

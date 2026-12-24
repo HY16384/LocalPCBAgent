@@ -48,14 +48,16 @@ th{color:var(--soft);font-size:13px}td:first-child,th:first-child{text-align:lef
 </main>
 <script>{
 const $=id=>document.getElementById(id), el=(t,txt,c)=>{const e=document.createElement(t);if(txt!=null)e.textContent=txt;if(c)e.className=c;return e}
-const get=async u=>{const r=await fetch(u);const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+// Scores from Milestone 3 on start with "DRC errors added since the start". The page shows the older four numbers; the added errors are in the DRC count.
+const four=(k,v)=>['score','best','start'].includes(k)&&Array.isArray(v)&&v.length===5?v.slice(1):v
+const get=async u=>{const r=await fetch(u);const j=JSON.parse(await r.text(),four);if(!r.ok)throw Error(j.error);return j}
 const q=o=>'?'+new URLSearchParams(o), name=n=>n.replaceAll('{slash}','/'), mm=v=>v.toFixed(1)
 const when=(t,o)=>new Date(t*1000).toLocaleString('en-GB',{hour:'2-digit',minute:'2-digit',...o}),day={day:'numeric',month:'short'}
 const SAY={best:['New best','The score is better than anything before, so this board became the best one.'],kept:['Not better, kept','The score did not beat the best board. The agent may continue from here; after three such steps in a row it goes back.'],
  reverted_to_best:['Not better, undone','The third step in a row without a new best, so the agent went back to the best board. This shows what was thrown away.'],
  no_change:['Nothing changed','No edit changed the board.'],working:['In progress','The agent is working on this step now. It has not been scored yet.'],
  escalate:['Out of ideas','The agent stopped because it had nothing left to try.'],abandon:['Given up','The agent withdrew this step.'],time:['Time ran out','The run ended during this step.']}
-let list=[],run=null,at=0,A=null,B=null,diff=null,pick=null,view=null,bad={A:[],B:[]},turn=0
+let list=[],run=null,at=0,A=null,B=null,diff=null,pick=null,view=null,bad={A:[],B:[]},turn=0,wanted=null   // wanted: the run the reader picked; a slower answer for another run is dropped
 const cache=new Map()
 const board=(snap,v='')=>{const k=run.run+snap+v;if(!cache.has(k)){if(cache.size>40)cache.clear();const p=get('/board'+q({run:run.run,snap}));cache.set(k,p);p.catch(()=>cache.delete(k))}return cache.get(k)}
 const step=()=>at?run.steps[at-1]:{verdict:'all',before:'0001',after:run.best_snap,edits:[],score:run.best,problems:[],rules:[]}
@@ -102,7 +104,7 @@ function draw(id){
 }
 const paintAll=()=>{draw('A');draw('B')}
 
-const words=(s,t)=>{const N=['open connection','DRC error','broken rule'];for(let i=0;i<3;i++)if(s[i]!==t[i]){const n=Math.abs(s[i]-t[i]);return[t[i]<s[i],`${n} ${t[i]<s[i]?'fewer':'more'} ${N[i]}${n>1?'s':''}`]}
+const words=(s,t)=>{const N=['open connection','DRC error','broken rule'];for(const i of t[1]>s[1]?[1,0,2]:[0,1,2])if(s[i]!==t[i]){/* new DRC errors outrank everything since Milestone 3 */const n=Math.abs(s[i]-t[i]);return[t[i]<s[i],`${n} ${t[i]<s[i]?'fewer':'more'} ${N[i]}${n>1?'s':''}`]}
   const d=t[3]-s[3];return Math.abs(d)<.05?[null,'the same score']:[d<0,`${mm(Math.abs(d))} mm ${d<0?'less':'more'} trace cost`]}
 function texts(){
   const s=step(),old=at?(run.steps.slice(0,at-1).reverse().find(x=>x.after===s.before&&x.score)?.score||run.start):run.start
@@ -130,7 +132,14 @@ async function faults(my,a,b){
   if(b==='work')return plainList('Not checked yet.')
   await new Promise(r=>setTimeout(r,500));if(my!==turn)return   // don't queue KiCad checks while someone steps through
   try{const[x,y]=await Promise.all([a,b].map(snap=>get('/drc'+q({run:run.run,snap}))));if(my!==turn)return
-    if(x.busy||y.busy)return plainList('Exact positions appear once no run is going, so that KiCad does not slow it down.')
+    if(x.busy||y.busy){   // KiCad is kept free for the run: draw what the run itself logged for each scored board
+      const logged=snap=>(snap===b?s.problems:run.steps.find(t=>t.after===snap)?.problems||[]).map(t=>{const r=t.match(/x ([\d.]+) to ([\d.]+), y ([\d.]+) to ([\d.]+)/)
+        const p=r?[[r[1],r[3]],[r[2],r[3]],[r[2],r[4]],[r[1],r[4]],[r[1],r[3]]].map(c=>c.map(Number)):[...t.matchAll(/\((-?[\d.]+), (-?[\d.]+)\)/g)].map(m=>[+m[1],+m[2]])
+        return{kind:t.startsWith('open')?'open':'error',p,t}})
+      bad={A:logged(a),B:logged(b)};F.replaceChildren()
+      for(const f of bad.B){const li=el('li',name(f.t));if(f.p.length)li.onclick=()=>{view=box(f.p,2.5)||view;paintAll()};F.append(li)}
+      for(const t of s.rules)F.append(el('li','Broken rule: '+name(t)))
+      F.append(el('li','A run is going, so KiCad is not asked: this is what the run logged for this board, which may be only the first few.','soft'));return paintAll()}
     bad={A:x,B:y};const key=f=>f.type+f.text,was=new Set(x.map(key));F.replaceChildren()
     for(const f of [...y].sort((m,n)=>(m.kind==='error')-(n.kind==='error')||was.has(key(m))-was.has(key(n)))){const li=el('li',`${f.kind==='open'?'Open':'Error'}${was.has(key(f))?' (also on the left board)':' (new)'}: ${f.kind==='open'?'':f.type.replaceAll('_',' ')+', '}${f.text}`);li.onclick=()=>{view=box(f.p,2.5)||view;paintAll()};F.append(li)}
     for(const t of s.rules)F.append(el('li','Broken rule: '+name(t)));if(!F.children.length)F.append(el('li','Nothing: no open connections and no DRC errors.'));paintAll()
@@ -152,7 +161,7 @@ function side(){const S=$('steps');S.replaceChildren()
   add(0,run.finished?'Overall result':'Result so far','',`${run.start[0]} → ${run.best[0]} open`,`Start against best: cost ${mm(run.start[3])} → ${mm(run.best[3])}`)
   run.steps.forEach((s,i)=>add(i+1,`${s.n}. ${SAY[s.verdict]?.[0]||s.verdict}`,['best','reverted_to_best','working'].includes(s.verdict)?s.verdict:'quiet',s.score?`${s.score[0]} open, ${mm(s.score[3])}`:'',(s.at!=null?when(run.started+s.at,{second:'2-digit'})+' · ':'')+(s.edits.map(e=>e.title).join('; ')||'no edits')))}
 async function open(id,keep){
-  const r=await get('/run'+q({run:id})),same=run&&run.run===id,last=same&&at===run.steps.length&&at>0,was=same?run.steps.length+':'+(run.steps.at(-1)?.edits.length??''):'';run=r
+  const r=await get('/run'+q({run:id}));if(id!==wanted)return;const same=run&&run.run===id,last=same&&at===run.steps.length&&at>0,was=same?run.steps.length+':'+(run.steps.at(-1)?.edits.length??''):'';run=r
   if(!same){at=r.live?r.steps.length:0;pick=null;view=null;$('base').value='before';location.hash=encodeURIComponent(id)}else if(last)at=r.steps.length
   $('base').options[2].hidden=!r.designer;$('run').value=id;$('goal').textContent=`Started ${when(r.started,{...day,year:'numeric',weekday:'short'})}${r.finished?`, ran ${Math.floor(r.seconds/60)} min ${Math.round(r.seconds%60)} s`:''}. ${r.goal}`;$('live').textContent=r.live?'● Running now':r.finished?'':'Stopped early'
   if(same&&was===r.steps.length+':'+(r.steps.at(-1)?.edits.length??''))return
@@ -160,9 +169,9 @@ async function open(id,keep){
 }
 function fill(){const sel=$('run'),by=Map.groupBy(list,r=>r.run.includes('obsolete')?'Old runs':r.task),old=sel.value;sel.replaceChildren()
   for(const[t,rows]of[...by].sort((a,b)=>(a[0]==='Old runs')-(b[0]==='Old runs'))){const g=el('optgroup');g.label=t;for(const r of rows){const o=el('option',`${t==='Old runs'?r.task+', ':''}${when(r.started,day)}, ${r.label}: ${r.start[0]} → ${r.best[0]} open, cost ${mm(r.start[3])} → ${mm(r.best[3])}${r.live?' (running)':''}`);o.value=r.run;g.append(o)}sel.append(g)}if(old)sel.value=old}
-async function poll(){try{const n=await get('/runs');if(JSON.stringify(n)!==JSON.stringify(list)){list=n;fill()}if(run&&!run.finished&&list.find(r=>r.run===run.run)?.live!==undefined)await open(run.run)}catch{}setTimeout(poll,3000)}
+async function poll(){try{const n=await get('/runs');if(JSON.stringify(n)!==JSON.stringify(list)){list=n;fill()}if(run&&run.run===wanted&&!run.finished&&list.find(r=>r.run===run.run)?.live!==undefined)await open(run.run)}catch{}setTimeout(poll,3000)}
 
-$('run').onchange=e=>open(e.target.value);$('base').onchange=()=>show(true)
+$('run').onchange=e=>open(wanted=e.target.value);$('base').onchange=()=>show(true)
 $('zChange').onclick=()=>{view=changed()||view;paintAll()};$('zBlock').onclick=()=>{view=block();paintAll()};$('zAll').onclick=()=>{view=whole();paintAll()}
 addEventListener('keydown',e=>{if(/SELECT|INPUT/.test(e.target.tagName)||!run)return;const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d&&at+d>=0&&at+d<=run.steps.length){at+=d;show(true);$('steps').children[at].scrollIntoView({block:'nearest'})}})
 for(const id of['A','B']){const c=$(id);let drag=null
@@ -175,6 +184,6 @@ for(const id of['A','B']){const c=$(id);let drag=null
   c.onpointerup=e=>{const d=drag;drag=null;if(d&&!d.far)choose(hit(e)?.net||pick)}
 }
 new ResizeObserver(paintAll).observe($('A'))
-get('/runs').then(r=>{list=r;fill();const want=decodeURIComponent(location.hash.slice(1));if(!r.length){$('title').textContent='No runs yet';return}return open(r.find(x=>x.run===want)?.run||(r.find(x=>x.live)||r[0]).run)}).finally(()=>setTimeout(poll,3000))
+get('/runs').then(r=>{list=r;fill();const want=decodeURIComponent(location.hash.slice(1));if(!r.length){$('title').textContent='No runs yet';return}return open(wanted=r.find(x=>x.run===want)?.run||(r.find(x=>x.live)||r[0]).run)}).finally(()=>setTimeout(poll,3000))
 }</script>
 </html>

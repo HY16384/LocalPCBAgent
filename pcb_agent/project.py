@@ -8,7 +8,7 @@ SUFFIXES = {".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_sch", ".kicad_sym"
 
 def project_files(folder):
     return sorted(p for p in Path(folder).iterdir()
-                  if p.is_file() and (p.suffix in SUFFIXES or p.name in ("fp-lib-table", "sym-lib-table")))
+                  if p.is_file() and not p.name.startswith("._") and (p.suffix in SUFFIXES or p.name in ("fp-lib-table", "sym-lib-table")))
 
 
 def board_file(folder):
