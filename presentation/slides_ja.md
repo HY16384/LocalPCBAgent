@@ -476,7 +476,7 @@ style: |
   </div>
   <div class="card">
     <div class="card-title">② 多層構造とビア</div>
-    同じ層で線は交差できない 
+    同じ層で線は交差できない
     → 多層構造を持つ基板を使い、各層を接続するビアで上下接続（少ないほど良い）
   </div>
   <div class="card">
@@ -593,7 +593,7 @@ style: |
     <div class="card-title">今回の実験： LLMとスクリプトを上手く組み合わせる</div>
     <ul class="small-list">
       <li><strong>LLMに生データを触らせない</strong></li>
-      <li>スクリプトベースのツール（<strong>KiCadが提供するDRC</strong> ＋ <strong>Rust製A*自動配線ツール KiCadAutoRouter</strong> ＋ <strong>自作の制約検証システム(Python)</strong>）を用意してLLMがそれらを呼び出す形に</li>
+      <li>スクリプトベースのツール（<strong>KiCadが提供するDRC</strong> ＋ <strong>Rust製A*自動配線ツール KiCadRoutingTools</strong> ＋ <strong>自作の制約検証システム(Python)</strong>）を用意してLLMがそれらを呼び出す形に</li>
       <li>1手ごとに自動検証し、制約を違反したり、配線が悪化したりした場合はロールバック</li>
     </ul>
   </div>
@@ -698,7 +698,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
 # レイアウトの「良さ」をどう評価したか
 
 | 評価の観点 | 確認する項目 | 評価方法 |
-|---|---|---|
+| --- | --- | --- |
 | **1. 製造・動作の必須条件** | ・全て配線済みであること<br>・新たな製造ルール違反がないこと<br>・指定した電気的制約の違反がないこと | Pythonスクリプトによる自動チェック |
 | **2. 配線の効率とコスト** | ・総配線長（mm）<br>・ビアの数<br>・実行時間とAPI利用料金 | プログラムによる自動計測 |
 | **3. 見た目の質と実用性** | ・部品の並びが整理されているか<br>・コンデンサなど重要な部品がICの近くにあるか<br>・配線に無駄な遠回りがないか | どちらの手法の結果かを隠して2つを見比べた<br> |
@@ -718,14 +718,14 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
 先の仮説を検証するため、専用ツールを与えずファイル直接編集＋`kicad-cli drc` のみで解かせる **モデル単体** を加え、未知の3基板・全5課題で3手法を比較した。
 
 | 評価項目（未知3基板・5課題の集計） | **モデル単体** | ツール+モデル | ツール単体 |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | **目視評価での1位獲得** | **5 / 5** | 0 / 5（ツール単体に対しては5/5勝） | 0 / 5 |
-| **配線失敗数** | **5 / 5** | 4 / 5 | 3 / 5 |
+| **未配線ゼロの達成** | **5 / 5** | 4 / 5 | 3 / 5 |
 | **追加のDRCエラー** | **0件** | **0件** | **0件** |
 | **配線幅ルール違反数** | **0 / 5** | 2 / 5 | 2 / 5 |
 | **平均所要時間** | **9.2分** | 43.4分 | 49.0分 |
 | **平均APIコスト** | **$1.92** | **$1.90** | $0.00 |
-| **平均配線長** | **150.7 mm** | 174.7 mm | 187.0 mm |
+| **平均配線長**（※） | **150.7 mm** | 174.7 mm | 187.0 mm |
 
 <div class="callout" style="margin-top: 10px; font-size: 16.5px;">
   結果：
@@ -734,6 +734,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
     <li>モデル単体は他二つよりも約5倍も高速だった</li>
     <li>APIのコストはモデル単体とツールの組み合わせであまり変わらなかった</li>
   </ul>
+  <span style="font-size: 14px; color: #475569;">※ 平均配線長は、ツール側に未配線が残ったドローン基板を除く4課題の平均</span>
 </div>
 
 <!--
@@ -789,12 +790,12 @@ Bare Claudeは全5課題で未配線ゼロ・追加のDRCエラーゼロ・配�
 
 ---
 
-# そういえば...
+# そういえば
 
 Anthropicから出ているドキュメント [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) にて、ハーネスが逆にモデルの性能を落としうることが指摘されていた
 
 > Agent harnesses need to balance adding structure with getting out of Claude’s way.
-> 
+>
 > Harness engineering often involves adding structure, such as prescriptive instructions, to patch model limitations or fix observed agent failures. But, as Claude gets more capable, it’s important to get out of Claude’s way by removing structure that is no longer helpful ... (略)
 
 → 今回自作したハーネスの自由度が少なく、かえってモデルの制約になっていたと考えられる
@@ -809,13 +810,15 @@ Anthropicから出ているドキュメント [Unhobbling agent harnesses](https
     <ul class="small-list">
       <li>実験は基板の一区画に限定して行ったため、大規模かつ素子の配置密度が高い設計についても同様かは未検証</li>
       <li>特に高密度の基板に対しては配置の綺麗さ等の曖昧さが減って、アルゴリズムベースの手法の方が効率的にできる可能性が高いような気もする</li>
+      <li>目視評価は完全なブラインドではない（5課題中4課題で、評価者が過去に見た基板を見分けられた）</li>
+      <li>ドローン基板の1課題では、配置可能領域の設定バグがツール側に不利に働いた</li>
     </ul>
   </div>
   <div class="card primary">
     <h2>考えられる改善点</h2>
     <ul class="small-list">
-      <li><strong>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</li>
-      <li>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする<strong></li>
+      <li><strong>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</strong></li>
+      <li><strong>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする</strong></li>
     </ul>
   </div>
 </div>
@@ -827,9 +830,9 @@ Anthropicから出ているドキュメント [Unhobbling agent harnesses](https
 -->
 
 ---
+
 # おまけ (visualizer)
+
 LLMが自動で配線しているとき、何が行われているかわからず、その後の変更の方針決めに著しく支障をきたしたため作成
 
-
-
----
+<img src="assets/visualizer.png" style="max-height: 500px; object-fit: contain;" alt="visualizer">
