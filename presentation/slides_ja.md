@@ -152,7 +152,32 @@ style: |
   .kicad .view.board { background: #0f111a; }
   .kicad img { display: block; width: 100%; height: 100%; object-fit: contain; }
 
-  /* 4 流れ */
+  /* 4 配置と配線のサイクル */
+  .cycle { margin: 8px 0 12px; }
+  .cycle .flow { grid-template-columns: 1fr 24px 1fr 24px 1.2fr 24px 1fr; margin-bottom: 0; }
+  .cycle .back {
+    position: relative;
+    height: 16px;
+    margin: 0 38% 16px 11%;
+    border: 1px solid var(--ink-3);
+    border-top: 0;
+    text-align: center;
+  }
+  .cycle .back::before { content: "▲"; position: absolute; left: -6px; top: -4px; font-size: 14px; line-height: 1; color: var(--ink-3); transform: scale(0.7); }
+  .cycle .back span { position: relative; top: 4px; padding: 0 12px; font-size: 14px; background: var(--page); color: var(--ink); }
+
+  /* 5 ファイルと基板の見比べ */
+  .versus { display: grid; grid-template-columns: 1fr 480px; gap: 32px; margin-bottom: 16px; }
+  .versus pre { margin: 0 0 4px; padding: 12px 16px; height: 280px; box-sizing: border-box; background: var(--raised); border: 0; border-radius: 8px; overflow: hidden; }
+  .versus pre code { font-size: 14px; line-height: 1.6; padding: 0; background: none; white-space: pre; color: var(--ink); }
+  .versus mark { background: #f3dc97; color: var(--ink); padding: 0 2px; border-radius: 2px; }
+  /* 1mm = 24px。基板画像の左上から (16, 34.2)mm の位置を切り出す */
+  .versus .crop { position: relative; height: 280px; margin-bottom: 4px; border-radius: 8px; overflow: hidden; background: #0f111a; }
+  .versus .crop img { position: absolute; width: 1248px; max-width: none; left: -384px; top: -821px; }
+  .versus .ring { position: absolute; left: 207px; top: 137px; width: 24px; height: 24px; border: 2px solid #f3dc97; border-radius: 50%; box-sizing: border-box; }
+  .versus .tag { position: absolute; left: 124px; top: 168px; font-size: 14px; line-height: 24px; color: #f3dc97; background: #0f111a; padding: 0 4px; }
+
+  /* 6 流れ（4枚目でも使用） */
   .flow { display: grid; grid-template-columns: 1fr 24px 1.4fr 24px 1fr 24px 1fr; align-items: stretch; margin-bottom: 20px; }
   .flow.short { grid-template-columns: 1fr 24px 1.4fr 24px calc((100% - 72px) / 4.4 * 2 + 24px); }
   .flow > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: #fff; }
@@ -163,14 +188,14 @@ style: |
   .flow > .end b { color: var(--accent); }
   .flow > .fail { background: var(--raised); border-style: dashed; border-color: #9aa5a2; }
 
-  /* 5 数字つきの所見 */
+  /* 7 数字つきの所見 */
   .find { display: grid; grid-template-columns: 112px 1fr; column-gap: 16px; }
   .find > * { border-top: 1px solid var(--line); padding: 12px 0; }
   .find .n { font-size: 30px; line-height: 1.6; white-space: nowrap; }
   .find .n small { font-size: 18px; color: var(--ink-3); }
   .rows > p { border-top: 1px solid var(--line); padding: 12px 0; margin: 0; }
 
-  /* 8 所要時間 */
+  /* 10 所要時間 */
   .result { display: grid; grid-template-columns: 416px 1fr; gap: 56px; margin-bottom: 16px; }
   .bars { display: grid; gap: 12px; }
   .bars .v { font-size: 30px; line-height: 1.2; }
@@ -179,13 +204,13 @@ style: |
   .bars .b { height: 12px; background: #b3bdba; margin-top: 4px; }
   .bars .b.key { background: var(--accent); }
 
-  /* 9 実例 */
+  /* 11 実例 */
   .strip, .strip-cap { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; margin: 0 0 12px; }
   .strip img { display: block; width: 100%; height: 324px; object-fit: cover; object-position: 20% 50%; border-radius: 8px; }
   .strip-cap > div { font-size: 16px; line-height: 1.5; }
   .strip-cap b { font-weight: 600; font-size: 18px; }
 
-  /* 10 引用 */
+  /* 12 引用 */
   blockquote {
     border: 0;
     margin: 16px 0 32px;
@@ -196,7 +221,7 @@ style: |
   }
   blockquote p { margin: 0 0 16px; }
 
-  /* 12 visualizer */
+  /* 14 visualizer */
   .viewer { display: grid; grid-template-columns: 240px 1fr; gap: 24px; }
   .viewer img { display: block; width: 100%; margin-top: -20px; }
 ---
@@ -299,6 +324,90 @@ style: |
 
 ---
 
+# 配置と配線は切り離せない
+
+<img src="assets/place_route_cycle.svg" alt="U1とJ1の3本の配線。J1の端子の並びが逆だと配線が交差し、J1を180度回転すると3本とも同じ層で通る" style="display: block; width: 100%; margin-bottom: 12px;">
+
+<div class="strip-cap">
+  <div><b>① 配置する</b><br>U1とJ1の位置と向きを決める</div>
+  <div><b>② Aから配線</b><br>同じ層ではBとCをまっすぐ通せなくなることがわかる。回避するためにビアを追加したり、遠回りさせることもできるが、基本悪手
+  </div>
+  <div><b>③ 配置を修正</b><br>J1を180°回転すると端子の並びがそろい、3本とも同じ層で配線できるので、今回はこうするべきである</div>
+</div>
+
+## 流れ
+<div class="cycle">
+  <div class="flow">
+    <div><b>配置</b><small>部品の位置と向きを決める</small></div><i>→</i>
+    <div><b>配線</b><small>端子同士をつなぐ</small></div><i>→</i>
+    <div><b>確認</b><small>未配線・ルール違反・ビア数・配線長</small></div><i>→</i>
+    <div class="end"><b>完了</b></div>
+  </div>
+  <div class="back"><span>問題があれば、配置し直し</span></div>
+</div>
+
+<p class="lead key" style="margin: 0;">→ 部品を1つ動かすと、そこにつながる配線も引き直しになるため、配置と配線を何度も繰り返す必要がある</p>
+
+<!--
+ここで、なぜ配置と配線を何度も繰り返す必要があるのかを、3本の線だけの例で説明します。
+左が最初の配置です。ICのU1とコネクタのJ1で、同じ記号の端子どうしをつなぎます。このとき、J1の端子の並びはU1と上下が逆になっています。
+中央が、この配置のまま配線した状態です。先にAを引くと、BとCはAと交差するため、同じ層ではまっすぐ通せません。ビアで別の層に移すか遠回りさせることになり、その場所もなければ未配線として残ります。
+右のように、J1を180度回転すると端子の並びがそろい、3本とも同じ層でつながります。変えたのは配線の引き方ではなく、部品の向きです。
+実際の基板では部品も配線もずっと多く、部品を1つ動かすとそこにつながる配線も引き直しになります。そのため、配置、配線、確認を行い、問題があれば配置に戻る、という作業を何度も繰り返します。
+-->
+
+---
+
+# PCB設計タスクの特徴
+
+<div class="versus">
+  <div>
+    <h2>KiCadのボード図の中身</h2>
+    <pre><code>(footprint "Capacitor_SMD:C_0402_1005Metric"
+  (at <mark>98.625 110.42 180</mark>)
+  (property "Reference" "C3" ...)
+  (pad "1" smd roundrect
+    (at <mark>-0.48 0</mark> 180) (size 0.56 0.62)
+    (net "/XIN")))
+...
+(segment (start 99.6 107.5) (end 99.6 109.925)
+  (width 0.15) (layer "F.Cu") (net "/XIN"))
+(segment (start 99.6 109.925) (end <mark>99.105 110.42</mark>)
+  (width 0.15) (layer "F.Cu") (net "/XIN"))</code></pre>
+    <div class="note">3枚目の基板のファイル（約23,000行）から抜粋、一部省略</div>
+  </div>
+  <div>
+    <h2>同じ場所の基板</h2>
+    <div class="crop"><img src="assets/kicad_rp2350_pcb.svg" alt="コンデンサC3と水晶Y1の周辺の配線"><span class="ring"></span><span class="tag">C3の1番端子</span></div>
+  </div>
+</div>
+
+<div class="cols three">
+  <div class="rule">
+    <h2>位置関係が直接書かれていない</h2>
+    端子の位置は、部品の座標・向き・端子の相対位置などから計算して初めて分かる<br>
+    部品の距離や、配線を通せる隙間などの計算はさらに難しい
+  </div>
+  <div class="rule">
+    <h2>組み合わせが多い</h2>
+    大量の素子について、置き方が最低4通りあり、これに部品の位置と、配線の経路が加わるので、組み合わせがとても多い
+  </div>
+  <div class="rule">
+    <h2>様々な条件がコンフリクトする</h2>
+    例えば、コンデンサはICの電源端子の近くに置きたい vs 他の端子から出る配線がたくさん通る場所なので置きたくない
+  </div>
+</div>
+
+<!--
+次に、この作業がなぜLLMにとって難しいのかを説明します。
+左は、先ほどのRP2350基板のKiCadファイルから、コンデンサC3とその配線の部分を抜き出したものです。右が同じ場所の基板です。
+右の画像では、C3の端子に線がつながっていることが見て分かります。しかし左のファイルにあるのは座標だけです。C3の1番端子の位置は、部品の座標が98.625と110.42、向きが180度、端子の相対位置がマイナス0.48なので、計算すると99.105と110.42になります。これが下の配線の終点と一致して、初めてつながっていると分かります。部品の重なりや、配線を通せる隙間があるかどうかも、同じように計算が必要です。
+さらに、選択肢の数も膨大です。このあと実例で出てくる16部品の回路では、部品の向きだけで約43億通りあり、実際には位置と配線の経路も決めなければなりません。
+また、コンデンサをICの近くに置くことと、他の配線の通り道を空けておくことのように、両立しにくい条件もあります。
+-->
+
+---
+
 # 今回の実験の設計思想
 
 <!-- フロー図もHTMLで直接記述しているため、このファイルのテキストを書き換えるだけで編集できます -->
@@ -349,7 +458,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
 
 # 壁①: ローカルLLMの性能限界
 
-<p><strong>当初の仮説:</strong> 部品配置 ⇄ 配線は何度もループを回す必要がある → コスト削減のため、Localの小型VLM（<code>gemma4:12b-it-qat</code>、<code>bonsai-2:27b</code>など）を使えばいいのでは？</p>
+<p><strong>当初の仮説:</strong> 部品配置 ⇄ 配線は何度もループを回す必要がある → Localの小型VLM（<code>gemma4:12b-it-qat</code>、<code>bonsai-2:27b</code>など）を使えばコスト削減できるのでは？</p>
 
 <p class="lead"><strong>→ 厳しいことが分かった</strong></p>
 
@@ -405,7 +514,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
     <tr>
       <td><strong>手法</strong></td>
       <td>Frontierモデルに物理的制約や禁止エリアなどを書かせ、それを元に焼きなまし法を用いた探索プログラムで配置・配線</td>
-      <td>複数の部品をまとめて動かせる配置ツールを用意し、モデル自身が基板画像を見ながら直接配置。配置後は部品を動かさず、ローカルのスクリプトで配線長やビア数を詰めて仕上げる</td>
+      <td>複数の部品をまとめて動かせる配置ツールを用意し、モデル自身が基板画像を見ながら直接配置し、その後は部品を動かさず、ローカルのスクリプトを使って配線長やビア数が減るように処理</td>
     </tr>
     <tr>
       <td><strong>勝敗</strong></td>
@@ -420,7 +529,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
     <tr>
       <td><strong>時間</strong></td>
       <td>45分（改善が見られなくなったら切り上げる設定だったが、早く切り上げた場面はなかった）</td>
-      <td>2〜12分</td>
+      <td>2〜12分で終了した</td>
     </tr>
     <tr>
       <td><strong>コスト</strong></td>
@@ -445,7 +554,7 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
 
 ---
 
-# レイアウトの「良さ」をどう評価したか
+# 参考: レイアウトの「良さ」をどう評価したか
 
 <style scoped>
 table { font-size: 18px; line-height: 1.8; }
@@ -494,8 +603,6 @@ th, td { padding: 16px 16px 16px 0 !important; }
 | 配線幅ルール違反数 | **0 / 5** | 2 / 5 | 2 / 5 |
 | 平均APIコスト | $1.92 | $1.90 | $0.00 |
 | 平均配線長（※） | **150.7 mm** | 174.7 mm | 187.0 mm |
-
-<p class="note" style="margin: 8px 0 0;">※ 平均配線長は、ツール側に未配線が残ったドローン基板を除く4課題の平均</p>
 
 </div>
 </div>
@@ -558,7 +665,7 @@ Bare Claudeは全5課題で未配線ゼロ・追加のDRCエラーゼロ・配�
 
 ---
 
-# そういえば
+# そういえば...
 
 Anthropicから出ているドキュメント [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) にて、ハーネスが逆にモデルの性能を落としうることが指摘されていた
 
@@ -566,7 +673,7 @@ Anthropicから出ているドキュメント [Unhobbling agent harnesses](https
 >
 > Harness engineering often involves adding structure, such as prescriptive instructions, to patch model limitations or fix observed agent failures. But, as Claude gets more capable, it’s important to get out of Claude’s way by removing structure that is no longer helpful ... (略)
 
-<p class="lead key">→ 今回自作したハーネスの自由度が少なく、かえってモデルの制約になっていたと考えられる</p>
+<p class="lead key">→ 今回自作したハーネスの自由度が少なく、かえってモデルの制約になっていた可能性がかなり高い</p>
 
 ---
 
@@ -582,7 +689,7 @@ Anthropicから出ているドキュメント [Unhobbling agent harnesses](https
   </div>
   <div>
     <h2 style="margin-bottom: 12px;">考えられる改善点</h2>
-    <div class="rows lead">
+    <div class="rows">
       <p>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</p>
       <p>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする</p>
     </div>
