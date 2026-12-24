@@ -3,7 +3,7 @@ marp: true
 theme: default
 size: 16:9
 paginate: true
-footer: "LocalPCBAgent — ツール制約付きAIエージェントによるPCB自動レイアウトの検証（ドラフト）"
+footer: "AIエージェントによるPCB自動レイアウトについて"
 style: |
   section {
     font-family: "Noto Sans CJK JP", "Hiragino Kaku Gothic ProN", "Yu Gothic", sans-serif;
@@ -194,10 +194,15 @@ style: |
     border-color: #16a34a;
     background: #f0fdf4;
   }
+  .fig-box.mid {
+    border-color: #2563eb;
+    background: #eff6ff;
+  }
   .fig-box.lose {
     border-color: #dc2626;
     background: #fef2f2;
   }
+  .badge.mid { background: #dbeafe; color: #1e40af; }
   .fig-box img {
     width: 100%;
     border-radius: 4px;
@@ -227,80 +232,369 @@ style: |
   .small-list li {
     margin-bottom: 5px;
   }
+  /* Slide 2: Editable HTML+SVG diagram */
+  .pcb-diagram {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin: 4px 0 12px 0;
+  }
+  .pcb-panel {
+    background: #f8fafc;
+    border: 1.5px solid #cbd5e1;
+    border-radius: 10px;
+    padding: 10px 14px 8px 14px;
+    text-align: center;
+  }
+  .pcb-panel.right {
+    border-color: #1d4ed8;
+  }
+  .pcb-panel-title {
+    font-size: 17px;
+    font-weight: 700;
+    color: #0f172a;
+    margin-bottom: 4px;
+  }
+  .pcb-mid-arrow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: #334155;
+    font-size: 14px;
+    font-weight: 700;
+    min-width: 82px;
+  }
+  .pcb-mid-arrow .arrow-glyph {
+    font-size: 30px;
+    line-height: 1;
+    color: #475569;
+    margin-top: 2px;
+  }
+  .art-box {
+    position: relative;
+    margin: 0 auto;
+  }
+  .art-box img {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  .art-lbl {
+    position: absolute;
+    font-size: 13px;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    transform: translate(-50%, -50%);
+  }
+  .art-lbl.left {
+    transform: translate(0, -50%);
+  }
+  .art-lbl.via-tag {
+    transform: translate(0, -50%);
+    background: #fffbeb;
+    border: 1.5px solid #d97706;
+    color: #92400e;
+    border-radius: 6px;
+    padding: 4px 10px;
+    font-size: 13px;
+  }
+  /* Slide 3: Pure HTML/CSS editable workflow comparison */
+  .flow-stack {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 2px 0 12px 0;
+  }
+  .flow-panel {
+    border-radius: 10px;
+    padding: 10px 16px 12px 16px;
+    border: 1.5px solid #cbd5e1;
+    background: #f8fafc;
+  }
+  .flow-panel.ng {
+    background: #fef2f2;
+    border-color: #fca5a5;
+  }
+  .flow-panel.ok {
+    background: #eff6ff;
+    border-color: #93c5fd;
+  }
+  .flow-heading {
+    font-size: 15px;
+    font-weight: 700;
+    margin-bottom: 8px;
+  }
+  .flow-panel.ng .flow-heading { color: #991b1b; }
+  .flow-panel.ok .flow-heading { color: #1e40af; }
+  .flow-row {
+    display: flex;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .flow-box {
+    flex: 1;
+    background: #ffffff;
+    border: 1.5px solid #94a3b8;
+    border-radius: 6px;
+    padding: 8px 10px;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .flow-panel.ng .flow-box { border-color: #dc2626; }
+  .flow-panel.ok .flow-box { border-color: #1d4ed8; }
+  .flow-box.narrow { flex: 0.65; }
+  .flow-box.wide { flex: 1.45; }
+  .flow-box.result-ng {
+    background: #fee2e2;
+    border-color: #dc2626;
+  }
+  .flow-box.result-ok {
+    background: #dcfce7;
+    border-color: #0f766e;
+  }
+  .flow-box-title {
+    font-size: 14.5px;
+    font-weight: 700;
+    color: #0f172a;
+    line-height: 1.3;
+  }
+  .flow-box.result-ng .flow-box-title { color: #991b1b; }
+  .flow-box.result-ok .flow-box-title { color: #065f46; }
+  .flow-box-sub {
+    font-size: 12.5px;
+    color: #475569;
+    margin-top: 2px;
+    line-height: 1.3;
+  }
+  .flow-arrow {
+    display: flex;
+    align-items: center;
+    font-size: 20px;
+    font-weight: 700;
+    color: #475569;
+  }
+  .flow-panel.ng .flow-arrow { color: #dc2626; }
+  .flow-panel.ok .flow-arrow { color: #1d4ed8; }
+  /* Slide 3: Real KiCad schematic & board view */
+  .kicad-card {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: #f8fafc;
+    display: flex;
+    flex-direction: column;
+  }
+  .kicad-canvas {
+    border-radius: 6px;
+    border: 1px solid #cbd5e1;
+    background: #ffffff;
+    height: 410px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 6px;
+    box-sizing: border-box;
+  }
+  .kicad-canvas.dark {
+    background: #0f111a;
+    border-color: #1e293b;
+  }
+  .kicad-canvas img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
 ---
 
 <!-- _class: lead -->
 <!-- _paginate: false -->
 <!-- _footer: "" -->
 
-# ツール制約付きAIエージェントによる<br>プリント基板（PCB）自動レイアウトの検証
+# AIエージェントによる<br>PCB自動レイアウトについて
 
-<p class="subtitle">ローカルLLMの限界から導いた「視覚配置 × 決定論的配線」ハイブリッド構成</p>
+<p class="subtitle">Local LLM・ツール・モデルの組み合わせの比較から見えたこと</p>
 
 <p class="meta">[氏名] ／ [所属] ／ [発表日]</p>
 
 <div class="hook">
-  「AIはショートを起こさずに、電子回路の“物理的な街づくり”を設計できるか？」
+  LLMを使って効率的かつ高品質な配置配線を実現できるか？
 </div>
 
 <!--
-本日は、AIエージェントを使ってプリント基板（PCB）のレイアウトを自動設計するプロジェクトについて発表します。
-皆さんの中には電子工作や基板設計に馴染みのない方も多いと思いますので、最初に1分半だけ「基板設計とは何か、なぜ難しいのか」を身近な例えでご説明し、その後でなぜ単純にLLMを使うと失敗するのか、そしてローカルLLMで実際にぶつかった壁と、それをどう乗り越えて現在の設計にたどり着いたかをお話しします。
+本日は、AIエージェントを使ってプリント基板（PCB）の自動レイアウトを検証したプロジェクトについて発表します。
+最初にPCB設計の基本と実際のKiCadの画面を簡単に確認したあと、当初立てた「LLMを専用ツールで制約する」設計方針、ローカルLLMで直面した壁、そして最後に行った「ツール制約システム vs モデル単体 vs 探索エンジン単体」の直接対決から得られた意外な結論をお話しします。
 -->
 
 ---
 
-# プリント基板（PCB）設計とは？ — 「路線図」から「多層都市」へ
+# 基板(PCB)設計の基本
 
-<div class="diagram-wrap">
-  <img src="assets/pcb_basics.svg" style="max-height: 300px;" alt="回路図と多層PCBの断面イメージ">
+<div class="pcb-diagram">
+  <div class="pcb-panel">
+    <div class="pcb-panel-title">① 回路図</div>
+    <div class="art-box" style="width: 440px; height: 210px;">
+      <img src="assets/pcb_schematic_art.svg" alt="回路図のイラスト">
+      <span class="art-lbl" style="left: 83px; top: 103px; font-size: 16px; color: #1d4ed8;">IC (U1)</span>
+      <span class="art-lbl" style="left: 196px; top: 56px; color: #dc2626;">電源 (+3.3V)</span>
+      <span class="art-lbl" style="left: 196px; top: 116px; color: #2563eb;">信号線</span>
+      <span class="art-lbl" style="left: 274px; top: 101px; color: #0f766e;">C1</span>
+      <span class="art-lbl" style="left: 242px; top: 195px; font-size: 12px; color: #475569;">GND</span>
+      <span class="art-lbl" style="left: 330px; top: 134px; font-size: 14px; color: #334155;">R1</span>
+    </div>
+  </div>
+
+  <div class="pcb-mid-arrow">
+    <span>配置・配線</span>
+    <span class="arrow-glyph">→</span>
+  </div>
+
+  <div class="pcb-panel right">
+    <div class="pcb-panel-title">② 多層基板の断面</div>
+    <div class="art-box" style="width: 490px; height: 210px;">
+      <img src="assets/pcb_section_art.svg" alt="多層基板の断面イラスト">
+      <span class="art-lbl" style="left: 111px; top: 46px; font-size: 15px; color: #ffffff;">IC (U1)</span>
+      <span class="art-lbl" style="left: 220px; top: 55px; font-size: 13px; color: #ffffff;">C1</span>
+      <span class="art-lbl left" style="left: 30px; top: 90px; font-size: 12px; color: #ffffff;">表層 (F.Cu)</span>
+      <span class="art-lbl left" style="left: 30px; top: 136px; font-size: 12px; color: #1e293b;">内層 (GND等)</span>
+      <span class="art-lbl left" style="left: 30px; top: 182px; font-size: 12px; color: #ffffff;">裏層 (B.Cu)</span>
+      <span class="art-lbl via-tag" style="left: 364px; top: 46px;">ビア (Via)<br><span style="font-size: 11px; font-weight: 500;">層をつなぐ穴</span></span>
+    </div>
+  </div>
 </div>
 
 <div class="grid-3">
   <div class="card">
-    <div class="card-title">① 回路図 vs. レイアウト</div>
-    回路図は地下鉄の<strong>路線図</strong>（接続のみ）。レイアウトは<strong>実寸の都市地図</strong>（ミリ単位配置・衝突ゼロ）。
+    <div class="card-title">① 回路図 vs. ボード図</div>
+    回路図は設計図　ボード図は、実際の物理的な配置を決定する
   </div>
   <div class="card">
-    <div class="card-title">② 多層構造とビア（Via）</div>
-    同じ階で線は交差不可。2〜8層の銅フロアを<strong>小さなエレベーター穴（ビア）</strong>で上下接続（少ないほど良い）。
+    <div class="card-title">② 多層構造とビア</div>
+    同じ層で線は交差できない 
+    → 多層構造を持つ基板を使い、各層を接続するビアで上下接続（少ないほど良い）
   </div>
   <div class="card">
-    <div class="card-title">③ 点つなぎパズルではない</div>
-    <strong>DRC</strong>（製造ルール）、電源ピン横（2〜3 mm）の<strong>コンデンサ</strong>配置、1 mm移動で周囲が連鎖的に詰まる幾何結合。
+    <div class="card-title">注意点: ただ繋げればいいわけではない</div>
+    <ul class="small-list">
+      <li>製造するために満たさなくてはいけないルールがある（配線間の距離など）</li>
+      <li>電気的特性・熱特性も考慮する必要がある</li>
+      <li>(見た目の良さも割と大事)</li>
+    </ul>
   </div>
 </div>
 
 <!--
-まず90秒で、今日出てくるPCB用語を4つだけ押さえます。
-1つ目、回路図とレイアウトの違いです。回路図は地下鉄の路線図のように「どの部品とどの部品がつながるか」だけを表します。一方、今回扱うレイアウト設計は、それを実際の都市地図に落とし込む作業で、ミリ単位で部品を並べ、銅の配線を引きます。
-2つ目、ビアです。同じ階で線が交差するとショートしてしまうので、基板は2層から8層の立体構造になっており、階をまたぐための小さなエレベーター穴を「ビア」と呼びます。このビアは少ないほど良い設計です。
-3つ目、なぜこれが単なるパズルではないか。工場で作るための絶対ルールであるDRC（製造ルールチェック）を守る必要があり、さらにデカップリングコンデンサと呼ばれる小さな部品は、電気の安定供給のためにチップの電源ピンのすぐ隣、2〜3ミリ以内に置かなければなりません。しかも部品を1ミリ動かすだけで周りの配線が全部詰まるため、非常に難しい空間最適化問題になります。
+まず最初に、PCB設計で押さえておきたい基本用語を簡単に確認します。
+1つ目、回路図とボード図（レイアウト）の違いです。回路図はどの部品のどのピン同士をつなぐかを示す設計図で、今回扱うボード図の設計では、その回路を実際の基板上に物理的に配置し、銅の配線を引いていきます。
+2つ目、多層構造とビアです。同じ層では配線同士が交差できないため、基板は複数の層で構成されており、層同士を上下につなぐ穴を「ビア」と呼びます。ビアは少ないほど良い設計とされます。
+3つ目、ただ全ての線を繋げば終わりではありません。工場で製造するためのルール（DRC：配線間隔や部品の重なり禁止など）を守る必要があり、さらにコンデンサをICの近くに置くといった電気的特性・熱特性や、全体の整い具合も考慮する必要があります。
 -->
 
 ---
 
-# 既存の「LLM × PCB」の限界と本研究の設計原則
+# 実際のKiCadでの設計例（回路図とボード図）
 
-<div class="diagram-wrap">
-  <img src="assets/workflow_comparison.svg" style="max-height: 240px;" alt="従来型LLMとニューロ・シンボリック設計の比較">
+<div class="grid-2" style="margin-top: 4px;">
+  <div class="kicad-card">
+    <div class="card-title">① 回路図（Schematic）</div>
+    <div class="kicad-canvas">
+      <img src="assets/kicad_rp2350_sch.svg" alt="KiCad 回路図の例（RP2350_80QFN_minimal）">
+    </div>
+    <div class="fig-cap">
+      部品同士の電気的な接続関係を記述（対象：<code>RP2350_80QFN_minimal</code>）
+    </div>
+  </div>
+
+  <div class="kicad-card">
+    <div class="card-title">② ボード図（PCB Layout）</div>
+    <div class="kicad-canvas dark">
+      <img src="assets/kicad_rp2350_pcb.svg" alt="KiCad ボード図の例（RP2350_80QFN_minimal）">
+    </div>
+    <div class="fig-cap">
+      赤＝表層配線 ／ 青＝裏層配線 ／ 丸＝ビア
+    </div>
+  </div>
+</div>
+
+<!--
+こちらが、今回の検証でも使用しているオープンソースCADソフト「KiCad」上の実際のデータ例です（Raspberry Pi RP2350 の最小構成基板）。
+左側が回路図で、中央のマイコンや周囲のコンデンサ・フラッシュメモリ・ピンヘッダがどのピン同士でつながるかが書かれています。
+右側がそれを実際の基板に落とし込んだボード図です。赤い線が表層の銅配線、青い線が裏層の銅配線で、交差を避けるためにビアを使って表と裏を行き来しています。中央のICのすぐ周りに小さなコンデンサが密集して並んでいる点も実際の基板設計の特徴です。
+-->
+
+---
+
+# 今回の実験の設計思想
+
+<!-- フロー図もHTMLで直接記述しているため、このファイルのテキストを書き換えるだけで編集できます -->
+<div class="flow-stack">
+  <div class="flow-panel ng">
+    <div class="flow-heading">既存手法の例: LLMにCADファイルを直接編集させる</div>
+    <div class="flow-row">
+      <div class="flow-box narrow">
+        <div class="flow-box-title">LLM</div>
+      </div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-box wide">
+        <div class="flow-box-title">KiCadファイルを直接編集</div>
+        <div class="flow-box-sub">数万行のテキストから座標や配線を直接出力</div>
+      </div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-box wide result-ng">
+        <div class="flow-box-title">部品の重なり・ショート・未配線が起きやすい</div>
+        <div class="flow-box-sub">製造ルールをテキスト指示だけで守りきれない</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="flow-panel ok">
+    <div class="flow-heading">今回の構成： LLMが検証付きツールを呼び出す</div>
+    <div class="flow-row">
+      <div class="flow-box">
+        <div class="flow-box-title">LLM (VLM) </div>
+        <div class="flow-box-sub">配置や配線の方針を指示</div>
+      </div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-box wide">
+        <div class="flow-box-title">配置・自動配線ツール</div>
+        <div class="flow-box-sub">部品配置ツール / 自動配線ツール (KRT)</div>
+      </div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-box">
+        <div class="flow-box-title">自動チェック</div>
+        <div class="flow-box-sub">KiCad DRC ＋ 物理制約の検証</div>
+      </div>
+      <div class="flow-arrow">→</div>
+      <div class="flow-box result-ok">
+        <div class="flow-box-title">問題なければ採用</div>
+        <div class="flow-box-sub">違反・悪化時はロールバック</div>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div class="grid-2">
   <div class="card danger">
-    <div class="card-title">既存アプローチの典型的な問題点</div>
+    <div class="card-title">既存手法のよくある(あった)問題点</div>
     <ul class="small-list">
-      <li><strong>座標・S式の直出力が破綻:</strong> 数万行のKiCadファイルを直接編集させると幻覚・重なり・ショートが多発</li>
-      <li><strong>物理・製造ルールの忘却:</strong> テキスト指示だけでは配線幅やコンデンサ近接配置を守れない</li>
-      <li><strong>自動配線器頼みの限界:</strong> 部品配置が悪いと遠回り・ビア過多・未配線（断線）が残存</li>
+      <li><strong>CADのデータを直接読み書きが下手:</strong> 数万行のKiCadファイルを直接編集させることになり、うまくいかないことが多い</li>
+      <li><strong>物理的な制約の考慮不足:</strong> テキスト指示だけで製造ルールを守ったり、配線を綺麗にしたりするのが難しい</li>
+      <li><strong>自動配線頼みの限界:</strong> 部品配置が悪いと、
+      遠回りな配線・無駄なビア・未配線が残る</li>
     </ul>
   </div>
   <div class="card primary">
-    <div class="card-title">本研究：ニューロ・シンボリック設計</div>
+    <div class="card-title">今回の実験： LLMとスクリプトを上手く組み合わせる</div>
     <ul class="small-list">
-      <li><strong>LLMに生の銅配線・座標計算を触らせない</strong></li>
-      <li>決定論的ツール（<strong>KiCad公式DRC</strong> ＋ <strong>Rust製A*ルータ KRT</strong> ＋ <strong>Python制約検証</strong>）を高水準ツール化</li>
-      <li><strong>トランザクション方式:</strong> 1手ごとに自動検証し、ルール違反・悪化は必ずロールバック</li>
+      <li><strong>LLMに生データを触らせない</strong></li>
+      <li>スクリプトベースのツール（<strong>KiCadが提供するDRC</strong> ＋ <strong>Rust製A*自動配線ツール KiCadAutoRouter</strong> ＋ <strong>自作の制約検証システム(Python)</strong>）を用意してLLMがそれらを呼び出す形に</li>
+      <li>1手ごとに自動検証し、制約を違反したり、配線が悪化したりした場合はロールバック</li>
     </ul>
   </div>
 </div>
@@ -308,243 +602,234 @@ style: |
 <!--
 では、今のLLMをそのままPCB設計に使うとどうなるでしょうか。
 KiCadという設計ソフトのファイルは数万行のテキストですが、LLMに座標を直接書かせると、部品同士が重なったり配線がショートしたりします。逆に、既存の自動配線ソフトに丸投げしても、部品の置き方が悪いと遠回りだらけになり、線がつながらない「未配線」が残ります。
-そこで本研究では、「LLMには生の銅配線を一切触らせない」という設計原則を採りました。LLMは「この部品群をチップの横にまとめて置く」といった高水準の指示だけを出し、実際の配置判定・配線・公式DRCによる製造チェックはすべて決定論的なプログラムが担当します。ルール違反や悪化が起きれば自動で元の状態に巻き戻すため、絶対に壊れた基板を出力しない仕組みです。
+そこで今回の実験では、「LLMには生の銅配線を一切触らせない」という設計原則を採りました。LLMは「この部品群をチップの横にまとめて置く」といった高水準の指示だけを出し、実際の配置判定・配線・公式DRCによる製造チェックはすべて決定論的なプログラムが担当します。ルール違反や悪化が起きれば自動で元の状態に巻き戻すため、絶対に壊れた基板を出力しない仕組みです。
 -->
 
 ---
 
-# 壁① — ローカルLLMで直面した3つの限界
+# 壁① — ローカルLLMで直面した限界
 
-**当初仮説:** コスト削減のため、手元（Ollama / Apple Silicon 18 GB）の小型VLM（`gemma4:12b-it-qat`, `bonsai-2:27b`）を設計ループの中核に据える → **厳密な切り分け検証で3つの壁が判明**
+**当初の仮説:** 部品配置 ⇄ 配線は何度もループを回す必要がある → コスト削減のため、Localの小型VLM（`gemma4:12b-it-qat`、`bonsai-2:27b`など）を使えばいいのでは？
 
-<div class="grid-3" style="margin-top: 14px;">
+ → **厳しいことが分かった**
+
+<div class="grid-2" style="margin-top: 14px;">
   <div class="card danger">
-    <div class="card-title">① 視覚・空間認識の崩壊</div>
-    <div class="stat">14/15 "none"<br>17/20 常に"B"</div>
+    <div class="card-title">① 画像から位置関係を正しく読めない</div>
     <ul class="small-list">
-      <li>単独プローブ（<code>m2_vision.py</code>）で専用画像を評価</li>
-      <li><code>gemma4:12b</code>（~263視覚トークン）は空き方向で崩壊、A/B入替でも同一回答</li>
-      <li>27Bの <code>bonsai-2:27b</code> でも空き方向 <strong>2/15</strong>・交差 <strong>8/15</strong></li>
+      <li>見やすい専用画像を使い、単発の視覚テストを実施</li>
+      <li><code>gemma4:12b</code> は「部品を置ける空きスペースの方向」を聞く質問で15問中14問「なし」と誤答</li>
+      <li>2つの配置案を見比べて綺麗な方を選ばせるテストでも、20問中17問で常に2枚目を選び、順番を入れ替えても答えが変わらない</li>
+      <li>よりサイズの大きい <code>bonsai-2:27b</code> でも空きスペース判定問題は <strong>2/15</strong>、配線の交差判定は <strong>8/15</strong>程度</li>
     </ul>
   </div>
   <div class="card danger">
-    <div class="card-title">② コンテキスト遅延の壁</div>
-    <div class="stat">10s → 64s<br>（約5倍に急増）</div>
+    <div class="card-title">② 実タスクで単純なプログラムに勝てない</div>
     <ul class="small-list">
-      <li>画像5〜6枚（約8kトークン）で1ターン <strong>10〜13秒 → 53〜64秒</strong>へ急悪化</li>
-      <li>思考モード（Thinking）有効時は2,048トークンで <strong>2分超タイムアウト</strong></li>
-      <li>限られた制限時間で十分な探索手数を確保できない</li>
-    </ul>
-  </div>
-  <div class="card danger">
-    <div class="card-title">③ 未知基板での敗北</div>
-    <div class="stat">0勝 5敗<br>（単独勝利ゼロ）</div>
-    <ul class="small-list">
-      <li>Held-out 5タスクで <code>Gemma+配線仕上げ</code> を比較</li>
-      <li>単純な決定論的ベースライン（<code>Mover</code> / <code>Random</code>）に1勝もできず</li>
-      <li>同一失敗の反復や機械的な移動で時間切れ</li>
+      <li>未知基板5課題で <code>gemma4:12b</code> の成績を比較したところ、部品を単純に近づけるプログラムやランダム探索に1度も勝てず</li>
+      <li>履歴に画像が溜まると応答が遅くなる問題は会話リセットで回避し、画像表現も改善したが、その後の検証でもランダムな再配置を上回れなかった</li>
+      <li>位置関係を把握できないまま同じ失敗や細かい移動を繰り返し、実用的な配置改善に至らなかった</li>
     </ul>
   </div>
 </div>
 
 <!--
-ここからは、実際に実験してぶつかった大きな壁をお話しします。
-当初はコストを抑えるため、手元のMacのOllama上で動くローカルの視覚言語モデル、gemma4:12b や bonsai-2:27b を使ってレイアウトを改善する計画でした。
-しかし厳密に検証すると、3つの深刻な問題が判明しました。
-1つ目は空間認識の崩壊です。見やすい専用画像を作って7種類の単独テストを行ったところ、gemma4:12b は空きスペースの判定で15問中14問を「なし」と答え、2枚の基板の比較では20問中17問で無条件に「B」を選びました。画像を左右入れ替えても同じ理由で「B」と答える状態です。
-2つ目はローカル推論の遅延です。画像が5〜6枚溜まって8千トークンを超えると、1手の応答が10秒から一気に約1分へ跳ね上がり、思考モードでは2分以上固まってしまいました。
-3つ目に、これらが響いて未知の5つの基板テストでは、ローカルLLMは単純なルールベースやランダム探索に1勝もできませんでした。
+ここからは、実際に実験してぶつかった壁をお話しします。
+当初はコストを抑えるため、手元のMac上で動くローカルの小型VLM（gemma4:12b や bonsai-2:27b）を使ってレイアウトを改善する計画でした。
+しかし検証を進めると、2つの本質的な壁に突き当たりました。
+1つ目は、画像から位置関係を正しく読み取れないことです。見やすい専用画像を作って単発の視覚テストを行ったところ、gemma4:12b は空きスペースの方向を15問中14問で「なし」と誤答し、2つの配置案を見比べて綺麗な方を選ばせるテストでも20問中17問で常に2枚目を選びました。2つの順番を入れ替えても回答が変わりません。27Bモデルの bonsai-2:27b でも空きスペース判定は15問中2問しか正解できず、精度を上げようと思考モードをオンにすると単発でも2分超のタイムアウトになりました。
+2つ目は、実際のレイアウト課題での結果です。未知基板5課題では、部品を単純に近づけるプログラムやランダム探索に1度も勝てませんでした。なお、履歴に画像が溜まると遅くなる問題自体は会話リセットで回避し画像表現も改善しましたが、その後の検証でもランダムな再配置を上回ることはできませんでした。
 -->
 
 ---
 
-# 壁② — 2度目の仮説棄却と最終アーキテクチャ
+# 壁② — Frontierモデルの使い方を比較し、次の仮説へ
 
-<div class="grid-3">
+ローカル VLMが難しかったため、**Frontierモデル** （Claude Opus 5.6を使用）を使う方針に切り替え、2つの方法を比較した
+
+<div class="grid-2" style="margin-top: 12px;">
   <div class="card danger">
-    <div class="card-title"><span class="badge ng">案1 棄却</span>ローカルVLM直接操作</div>
-    小型VLMは空間位置を読めず、遅延も致命的。<br>→ 未知基板 <strong>0勝5敗</strong>
-  </div>
-  <div class="card danger">
-    <div class="card-title"><span class="badge ng">案2 棄却</span>仕様書LLM＋SA配置</div>
-    Phase 2検証：禁止領域経由では空間意図が伝わらず、コンデンサが遠離。<br>→ ブラインド <strong>1/6</strong>
+    <div class="card-title"><span class="badge ng">方法A</span>モデルがルールを書き、探索プログラムが配置・配線</div>
+    手法
+    <ul class="small-list">
+      <li>Frontierモデルに物理的制約や禁止エリアなどを書かせ、それを元に焼きなまし法を用いた探索プログラムで45分かけて配置・配線</li>
+      <li>改善が見られなくなったら切り上げるようにしていた</li>
+    </ul>
+    結果
+    <ul class="small-list">
+      <li>「このコンデンサをピンのすぐ横に置く」といった配置の意図がルール越しでは伝わらず、意図通りのレイアウトにならなかった</li>
+      <li>未知の基板6課題の比較で右の手法に劣った</li>
+      <li>早く切り上げた場面はなかった</li>
+      <li>コストは$0.12〜$0.61程度だった</li>
+    </ul>
   </div>
   <div class="card success">
-    <div class="card-title"><span class="badge ok">案3 採用</span>VLM直接配置＋ローカル仕上げ</div>
-    高水準ツール＋キャッシュで直接配置。<br>→ ブラインド <strong>5/6勝</strong>・<strong>2〜12分</strong>（約1/4時間）・<strong>$0.33〜$0.77</strong>
+    <div class="card-title"><span class="badge ok">方法B</span>モデルが専用ツールで直接配置＋スクリプトで配線仕上げ</div>
+    手法
+    <ul class="small-list">
+      <li>複数の部品をまとめて動かせる配置ツールを用意し、モデル自身が基板画像を見ながら直接配置</li>
+      <li>配置後は部品を動かさず、ローカルのスクリプトで配線長やビア数を詰めて仕上げる</li>
+    </ul>
+    結果
+    <ul class="small-list">
+      <li>方法Aに <strong>5勝1敗</strong></li>
+      <li><strong>2〜12分</strong>で終了した</li>
+      <li>コストは約$0.33〜$0.77だった</li>
+      <li>高密度な基板でも性能は落ちなかった</li>
+    </ul>
   </div>
 </div>
 
-<h2 style="margin-top: 22px;">最終アーキテクチャ：役割の明確な分担</h2>
-
-<div class="grid-2" style="margin-top: 6px;">
-  <div class="card primary">
-    <div class="card-title">① フロンティアVLM（視覚・部品配置担当）</div>
-    <ul class="small-list">
-      <li>専用画像（配置図＋銅配線図）と高水準ツール（最大6部品同時配置 <code>place_group</code> 等）を使用</li>
-      <li>回路の意図に沿った配置ドラフトを数分・約$1で作成</li>
-    </ul>
-  </div>
-  <div class="card success">
-    <div class="card-title">② ローカル決定論的エンジン（安全・配線仕上げ／トークン0）</div>
-    <ul class="small-list">
-      <li><strong>KiCad公式DRC</strong> による絶対的な製造ルール保証</li>
-      <li>部品位置を動かさず、配線長・ビア数を詰める決定論的クリーンアップ（追加APIコスト0）</li>
-    </ul>
-  </div>
+<div class="callout" style="margin-top: 16px;">
+  <strong>この結果から生まれた仮説：</strong><br>
+  ルールに任せるより、Frontierモデル自身に直接操作させた方が品質も速度も大きく向上した<br>
+  → <strong>専用ツールを使わせるよりも、モデル単体にファイル編集含め全て任せた方が良いのか…？</strong>
 </div>
 
 <!--
-そこで次に、「ローカルの強い最適化エンジン（焼きなまし法）に配置と配線を任せ、賢いクラウドLLM（Claude）には最初にルール仕様書を書かせてレビューだけさせる」という第2の仮説を立て、未知の公開基板3種類・6ペアで厳密なブラインド比較を行いました。
-すると、この仮説もデータによって綺麗に覆されました。
-ルール越しに間接的に指示しても「このコンデンサをこのピンの真横に置きたい」という空間の美意識がうまく伝わらず、45分回した最適化エンジンよりも、私たちが作った高水準ツールを使ってフロンティアLLM自身が直接配置した基板の方が、ブラインド評価で6戦5勝してしまったのです。しかもプロンプトキャッシュのおかげで、時間は2〜12分、コストは1ブロックわずか50〜100円程度でした。
-この結果から、「空間のセンスと配置はフロンティアVLM、製造ルール検証と配線仕上げはトークン消費ゼロのローカルエンジン」という最終構成にたどり着きました。
+ローカルの小型VLMが難しかったため、次にFrontierモデルであるClaudeを使う方針に切り替え、2つの使い方を比較しました。
+方法Aは、Claudeに制約ルールや配置禁止エリアだけを書かせ、実際の配置と配線はローカルの探索プログラムに45分かけて任せる方法です。しかし、ルール越しでは「どの部品をどのピンの横に置きたいか」という意図がうまく伝わらず、望ましい配置になりませんでした。
+一方の方法Bは、複数の部品をまとめて動かせる専用ツールを用意し、Claude自身が画像を見ながら直接配置して、最後の配線の仕上げだけをローカルのスクリプトで行う方法です。こちらは6課題中5課題で方法Aを上回り、時間も2〜12分、コストも1ブロック1ドル未満に収まりました。
+ここで大きな疑問が生まれました。モデルに直接操作させるほど結果が良くなるのであれば、「そもそも専用ツールで動きを縛らず、Frontierモデル単体にKiCadファイルを直接編集させた方がさらに良いのではないか？」という仮説です。
 -->
 
 ---
 
-# 非専門家にもわかる「設計の良さ」の3段階評価軸
+# レイアウトの「良さ」をどう評価したか
 
-| 段階 | 評価項目 | ソフトウェア開発での例え | 測定方法 |
+| 評価の観点 | 確認する項目 | 評価方法 |
+|---|---|---|
+| **1. 製造・動作の必須条件** | ・全て配線済みであること<br>・新たな製造ルール違反がないこと<br>・指定した電気的制約の違反がないこと | Pythonスクリプトによる自動チェック |
+| **2. 配線の効率とコスト** | ・総配線長（mm）<br>・ビアの数<br>・実行時間とAPI利用料金 | プログラムによる自動計測 |
+| **3. 見た目の質と実用性** | ・部品の並びが整理されているか<br>・コンデンサなど重要な部品がICの近くにあるか<br>・配線に無駄な遠回りがないか | どちらの手法の結果かを隠して2つを見比べた<br> |
+
+<!--
+ここで、レイアウトの「良さ」をどう評価しているかを説明します。私たちは3つの観点で評価を行っています。
+1つ目は、製造・動作のための必須条件です。未配線が0本であること、新たなDRCエラーや電気的制約の違反が0件であることを、KiCadの公式DRCとPythonスクリプトで自動チェックします。
+2つ目は、配線の効率とコストです。総配線長やビアの数、実行時間、API利用料金を自動で計測します。
+3つ目は、見た目の質と実用性です。実はPhase 2の先行検証で、配線長やビア数から自動計算したスコアと、目視のブラインド評価が一致したのは16ペア中9回、56%しかありませんでした。配線を数ミリ短くするために、本来ICの近くに置くべきコンデンサを離してしまうケースがあるためです。
+そこで、どちらの手法で作ったかを完全に隠して見比べるブラインド評価を併用しています。
+-->
+
+---
+
+# 検証結果：モデル単体 vs ツール+モデル vs ツール単体
+
+先の仮説を検証するため、専用ツールを与えずファイル直接編集＋`kicad-cli drc` のみで解かせる **モデル単体** を加え、未知の3基板・全5課題で3手法を比較した。
+
+| 評価項目（未知3基板・5課題の集計） | **モデル単体** | ツール+モデル | ツール単体 |
 |---|---|---|---|
-| **Tier 1**<br>必須の正しさ | **未配線数 ＝ 0**<br>**新規DRCエラー ＝ 0**<br>**電気ルール違反 ＝ 0** | コンパイルが通り、<br>単体テストが全件Passする | KiCad公式DRC ＋ Python検証<br>（完全自動） |
-| **Tier 2**<br>定量効率 | **総配線長（mm）**<br>**ビア数（階層移動回数）**<br>**実行時間・APIコスト** | 実行速度・メモリ消費量 | 自動計測<br>（完全自動） |
-| **Tier 3**<br>設計品質 | **配置の整然さ・対称性**<br>**コンデンサの近接配置**<br>**信号線の素直さ** | コードの可読性・<br>アーキテクチャの美しさ | **X / Y をランダム化・<br>スコア非公開でブラインド評価** |
+| **目視評価での1位獲得** | **5 / 5** | 0 / 5（ツール単体に対しては5/5勝） | 0 / 5 |
+| **配線失敗数** | **5 / 5** | 4 / 5 | 3 / 5 |
+| **追加のDRCエラー** | **0件** | **0件** | **0件** |
+| **配線幅ルール違反数** | **0 / 5** | 2 / 5 | 2 / 5 |
+| **平均所要時間** | **9.2分** | 43.4分 | 49.0分 |
+| **平均APIコスト** | **$1.92** | **$1.90** | $0.00 |
+| **平均配線長** | **150.7 mm** | 174.7 mm | 187.0 mm |
 
-<div class="callout">
-  <strong>重要な研究上の気づき（なぜ Tier 3 が必須か）：</strong><br>
-  Phase 2 において「数学的コスト（配線長＋ビア）」と「ブラインド視覚評価」が一致したのは <strong>16ペア中わずか9回（56%）</strong>。<br>
-  数値が短いだけの最適化は、コンデンサを離すなど「物理的に悪い近道」を選びうる → <strong>自動チェック＋ブラインド評価の両輪</strong>が必須。
+<div class="callout" style="margin-top: 10px; font-size: 16.5px;">
+  結果：
+  <ul class="small-list">
+    <li>評価は全5課題で — モデル単体 ＞ ツール+モデル ＞ ツール単体 になった</li>
+    <li>モデル単体は他二つよりも約5倍も高速だった</li>
+    <li>APIのコストはモデル単体とツールの組み合わせであまり変わらなかった</li>
+  </ul>
 </div>
 
 <!--
-ここで大事な問いに移ります。「基板設計を知らない人が見て、結果が良いかどうかをどう判断すればいいのか？」という点です。
-私たちは評価を、ソフトウェア開発と同じ3段階のステップに分けました。
-まず第1段階は「コンパイルが通りテストに合格するか」に相当する、未配線ゼロ・新規DRCエラーゼロ・電気ルール違反ゼロです。これはKiCadが機械的に判定します。
-第2段階は「実行速度」に相当する配線の短さ、ビアの少なさ、実行時間、APIコストです。
-しかし実験で重要な発見がありました。Phase 2の検証で、数学的なコスト関数と人間による視覚評価が一致したのは16回中わずか9回、ほぼコイントスと同じだったのです。配線長を数ミリ縮めるために、大事なコンデンサをチップから遠ざけてしまうからです。
-そこで第3段階として、どちらの手法が作ったかを完全に隠したブラインドA/B評価を組み合わせることで、客観性と設計品質の両方を検証しています。
+先ほどの仮説を確かめるため、専用ツールを一切与えず、隔離したフォルダ内でKiCadファイルを直接編集し、kicad-cliのDRCだけで確認する「モデル単体」を用意しました。これをツール制約システムと探索エンジン単体の3手法で、未知の3基板・全5課題を使って比較しました。
+結果は予想を超えるもので、全5課題で「Bare Claude ＞ ツール制約システム ＞ エンジン単体」という一貫した順位になりました。
+Bare Claudeは全5課題で未配線ゼロ・追加のDRCエラーゼロ・配線幅ルールもすべて遵守し、所要時間は平均9.2分とツール制約システムの約4.7倍高速でした。APIコストも約1.9ドルとほぼ変わらず、配線長も平均14%短くなっています。
 -->
 
 ---
 
-# 実験結果サマリー：先行検証（Phase 2〜3 Step 2）と最終比較枠
+# 実際の例の比較：なぜ モデル単体 が上回ったのか
 
-| 実験フェーズ | 対象基板（ペア数） | 未配線ゼロ | ブラインド勝率 | 所要時間（提案 vs 単独） | 平均コスト |
-|---|---|---|---|---|---|
-| **Phase 2**<br>（先行・標準基板） | `cold-uart`, `pic-boost`,<br>`mixer-ref`（6ペア） | **6 / 6**（提案）<br>6 / 6（単独） | **5 / 6 1位**<br>（仕上げ 3/3勝） | **2〜12分**<br>vs. 39〜47分 | **$0.54**<br>/ブロック |
-| **Phase 3 Step 2**<br>（先行・高密度SMD） | `camera`, `tof`<br>（4ペア） | **4 / 4**（提案）<br>2 / 4（単独：1〜3本断線） | **4 / 4 全勝** | **8〜27分**<br>vs. 46分 | **$1.35**<br>/ブロック |
-| **Phase 3 Step 4**<br>（最終・未知4/8層） | `openair-max` (`protector`)<br>`royalblue54L` (`nrf-core`)（4ペア） | **[追記予定]** | **[追記予定]** | **[追記予定]** | **[上限$13内]** |
-
-<div class="callout todo">
-  <strong>【最終性能比較 追記枠（現在実験中）】</strong><br>
-  Step 2 の <code>camera</code> / <code>tof</code> はエンジン調整にも使用済み。現在、<strong>完全未知の高密度4層・8層基板（Step 4）</strong>での最終性能比較を実施中であり、結果確定後に上表および詳細比較グラフを差し替え予定。
-</div>
-
-<ul class="small-list" style="margin-top: 10px;">
-  <li><strong>先行検証の傾向:</strong> 高密度基板で45分の決定論的エンジンが未配線を残した案件も、提案手法はすべて未配線0・新規エラー0で完走。ローカル配線仕上げは追加トークン <strong>0</strong> でコストをさらに <strong>2〜4%</strong> 改善。</li>
-</ul>
-
-<!--
-先行検証の結果と、現在進行中の最終比較の枠組みがこちらです。
-まず上段のPhase 2、未知の公開基板3種類では、提案手法が全6ケースで未配線ゼロを達成し、ブラインド評価で6戦5勝、時間は45分に対してわずか2〜12分、コストは1ブロック約54セントでした。
-続いて中段のPhase 3 Step 2、部品が密集した難しい高密度表面実装基板（camera と tof）での4ペア比較です。45分間走らせたローカル最適化エンジンは、tof 基板の2回とも1〜3本の未配線を残して詰まってしまいましたが、提案手法は全4回とも未配線ゼロ・新規DRCエラーゼロで完走し、ブラインド評価も4戦全勝、コストは平均1.35ドルでした。
-なお、肝心の最終性能比較として、チューニングに一切使っていない完全未知の4層・8層高密度基板での検証（Step 4）を現在進めており、結果が出次第こちらに実測値を反映します。
--->
-
----
-
-# 実例比較（先行検証）：高密度 `tof` 基板 Seed 0
-
-<div class="grid-2" style="margin-top: 2px;">
+<div class="grid-3" style="margin-top: 2px;">
   <div class="fig-box win">
-    <div class="card-title"><span class="badge ok">提案手法</span>VLM配置 ＋ ローカル配線仕上げ</div>
-    <img src="assets/tof_s0_proposed.png" style="max-height: 335px; object-fit: contain;" alt="提案手法によるtof基板レイアウト">
+    <div class="card-title"><span class="badge ok">1位</span>モデル単体</div>
+    <img src="assets/prot_s0_bare.png" style="max-height: 295px; object-fit: contain;" alt="モデル単体によるprotector s0の配置">
     <div class="fig-cap">
-      <strong>未配線 0本・新規エラー 0件</strong> ／ 約20分 ／ コスト <strong>$1.51</strong><br>
-      中央のIC2個・抵抗群（R3–R6）が整列、<code>MISO_1V8</code> も結線済。
+      <strong>168.4 mm・7ビア・未配線0</strong><br>
+      <strong>9分</strong> ／ <strong>$1.91</strong><br>
+      抵抗とコンデンサがICの横に2列で整列し、線がほとんど交差していない
+    </div>
+  </div>
+  <div class="fig-box mid">
+    <div class="card-title"><span class="badge mid">2位</span>ツール+モデル</div>
+    <img src="assets/prot_s0_system.png" style="max-height: 295px; object-fit: contain;" alt="ツール+モデルによるprotector s0の配置">
+    <div class="fig-cap">
+      207.7 mm・10ビア・未配線0<br>
+      44分 ／ $2.15<br>
+      全体はまとまっているが、<code>R9</code> が上に離れているのと、配置がやや不揃い
     </div>
   </div>
   <div class="fig-box lose">
-    <div class="card-title"><span class="badge ng">比較対象</span>ローカル最適化エンジン単独（46分）</div>
-    <img src="assets/tof_s0_engine.png" style="max-height: 335px; object-fit: contain;" alt="ローカル最適化エンジン単独によるtof基板レイアウト">
+    <div class="card-title"><span class="badge ng">3位</span>ツール単体</div>
+    <img src="assets/prot_s0_engine.png" style="max-height: 295px; object-fit: contain;" alt="ツール単体によるprotector s0の配置">
     <div class="fig-cap">
-      <strong>未配線 3本残存</strong>（破線 <code>MISO_1V8</code> が断線） ／ 所要 46分<br>
-      U1が90°回転し、電源線が外周を大きく迂回して配線余地を圧迫。
+      217.1 mm・6ビア・未配線0<br>
+      49分 ／ $0<br>
+      部品の向きや位置が散らばっていて、長い迂回が発生
     </div>
   </div>
 </div>
 
-<div class="callout todo" style="margin-top: 10px; padding: 7px 14px; font-size: 14.5px;">
-  <span class="badge wip">後日差し替え可</span> Step 4 完了後、完全未知基板（<code>openair-max</code> / <code>royalblue54L</code>）の最終比較画像へ差し替え予定（予備例：<code>camera</code> s1 は提案 173.5 mm・ビア7 vs 単独 213.6 mm・ビア14）。
+<div class="callout" style="margin-top: 10px; font-size: 16.5px;">
+  <strong>モデル単体 が上回った理由：</strong> 座標を目分量で手書きするのではなく、<strong>自ら小さなPythonスクリプトを書いてパッド・配線の座標を正確に解析し、整列した配置とビアの少ない配線を計算して <code>kicad-cli drc</code> で高速に修正</strong>していた。
 </div>
 
 <!--
-先行検証の実際の基板画像で違いを見てみましょう。こちらは高密度の距離センサ（tof）基板の比較です。
-右側が45分回した従来の決定論的エンジン、左側が私たちの提案手法です。
-専門知識がなくても注目してほしい点が3つあります。
-1つ目、右側の赤い枠を見てください。白い破線だけで銅の配線が通っていません。これが配線をつなぎきれなかった「未配線」で、右の基板は合計3本が断線したまま終わりました。一方、左の提案手法は白枠の銅配線で綺麗に結線されています。
-2つ目、部品の並び方です。左側は中央の2つのチップが向きを揃えて並び、右側の小さな抵抗群も整然と縦に並んでいます。右側はチップが90度横倒しになり、電源線が外周を大きく遠回りしています。
-3つ目、これだけの品質差がありながら、左側は半分以下の時間・約1.5ドルで仕上がっています。
+実際の配置図で3手法を並べて比較します。4層基板 openair-max の保護回路ブロック（16部品・15ネット）の結果です。
+左のBare Claudeは、中央のICの左側にコンデンサと抵抗が2列で綺麗に整列し、水色の接続線もほぼ交差していません。配線長は168.4mmで最も短く、所要時間も9分でした。
+なぜ、当初「直接編集は失敗しやすい」と考えていたモデル単体がここまで良い結果を出したのでしょうか。
+実行ログを見ると、Bare Claudeは生の座標を手書きしていたのではなく、自分で小さなPythonスクリプトを書いて周囲のパッドや配線の座標を正確に取得し、整列配置と直線配線を計算してkicad-cliのDRCで高速に検証・修正していました。良かれと思って作った専用ツールの方が、結果的にモデルの柔軟な進め方を縛っていたことが分かりました。
 -->
 
 ---
 
-# 現状の限界と今後の課題
+# そういえば...
+
+Anthropicから出ているドキュメント [Unhobbling agent harnesses](https://claude.dev/blog/unhobbling-agent-harnesses/) にて、ハーネスが逆にモデルの性能を落としうることが指摘されていた
+
+> Agent harnesses need to balance adding structure with getting out of Claude’s way.
+> 
+> Harness engineering often involves adding structure, such as prescriptive instructions, to patch model limitations or fix observed agent failures. But, as Claude gets more capable, it’s important to get out of Claude’s way by removing structure that is no longer helpful ... (略)
+
+→ 今回自作したハーネスの自由度が少なく、かえってモデルの制約になっていたと考えられる
+
+---
+
+# 考えられる改善点について
 
 <div class="grid-2" style="margin-top: 10px;">
   <div class="card">
-    <h2>現状の限界（スコープ整理）</h2>
+    <h2>適用範囲について</h2>
     <ul class="small-list">
-      <li><strong>部分ブロック単位の検証:</strong> 現在は1ブロック（5〜16部品）単位の評価であり、基板全体（100部品超）の自動ブロック分割は未実装</li>
-      <li><strong>公開基板の学習データ混入リスク:</strong> KiCad公式デモ基板を使用しているため事前学習で見た可能性をゼロにはできない → Step 4では<strong>設計者配置との距離を定量計測</strong>し暗記の兆候をチェック</li>
-      <li><strong>評価者数と対象機能:</strong> ブラインド評価は単一評価者・小サンプル。電源ベタ銅（Pour）の新規生成や両面自動配置は対象外</li>
+      <li>実験は基板の一区画に限定して行ったため、大規模かつ素子の配置密度が高い設計についても同様かは未検証</li>
+      <li>特に高密度の基板に対しては配置の綺麗さ等の曖昧さが減って、アルゴリズムベースの手法の方が効率的にできる可能性が高いような気もする</li>
     </ul>
   </div>
   <div class="card primary">
-    <h2>今後のステップ</h2>
+    <h2>考えられる改善点</h2>
     <ul class="small-list">
-      <li><strong>Phase 3 Step 4 の完了:</strong> 完全未知の高密度4層・8層基板での最終性能比較・暗記チェック</li>
-      <li><strong>決定論的ビアスティッチング:</strong> トークン消費0の後処理としてグランド面の接続補強（<code>split_pour</code> / <code>starved_thermal</code> 対策）を追加</li>
-      <li><strong>全体設計への拡張 & 次世代ローカルVLM:</strong> 複数ブロックの階層分割、高解像度視覚トークンを持つ小型VLM＋軌跡データでのファインチューニング</li>
+      <li><strong>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</li>
+      <li>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする<strong></li>
     </ul>
   </div>
 </div>
 
 <!--
-もちろん、まだ課題も残っています。
-第1に、現在は5〜16部品ほどの「機能ブロック」単位の検証であり、100部品を超える基板全体を自動で分割して設計するところまでは到達していません。
-第2に、公開されているKiCadのデモ基板を使っているため、クラウドLLMが事前学習で元の設計を知っていた可能性は完全には排除できません。そこで現在実行中のStep 4では、設計者の元配置との距離も数値化して、暗記に頼っていないかを確認しています。
-今後は、このStep 4の最終比較を完了させた上で、グランド補強用のビアスティッチングをトークン消費ゼロの後処理として追加し、最終的には基板全体の自動設計へと拡張していく予定です。
+この結果にはいくつか注意点と限界もあります。
+まず、protectorとnrf-coreの比較は過去の実験で見た基板の特徴が分かったため完全なブラインドではありませんでしたが、配線長が13〜20%短いなど数値面でも明確な差がありました。またドローン基板では、ツール側の領域設定バグで不利になった点と、Bare Claudeが製造費の上がるパッド内ビアを4箇所使っていた点があります。さらに16部品を超える規模や基板全体、高速差動ペアはまだ検証できておらず、モデル単体は基板ファイル全体を読むためプライバシー面の配慮も必要です。
+これらを踏まえ、今後は専用ツールで操作を縛るのではなく、隔離環境内での直接編集を中核にしつつ、対象外の誤変更拒否やDRC・パッド内ビア検出といった外側の安全チェックを自動化する構成へ進める予定です。
 -->
 
 ---
+# おまけ (visualizer)
+LLMが自動で配線しているとき、何が行われているかわからず、その後の変更の方針決めに著しく支障をきたしたため作成
 
-# まとめ — 本研究から得られた3つの知見
 
-<div class="card primary" style="margin-bottom: 12px;">
-  <div class="card-title">1. 【システム設計】「LLMの直感 × 決定論ツールの厳密さ」が最適解</div>
-  生の幾何計算をLLMにやらせず、<strong>視覚的な配置判断はVLM、製造ルール保証と配線最適化は決定論的エンジン</strong>に分担することで、速く・安く・未配線ゼロを実現。
-</div>
 
-<div class="card" style="margin-bottom: 12px;">
-  <div class="card-title">2. 【ローカルLLMの現実】小型VLMの壁は「知識」ではなく「空間視覚解像度と遅延」</div>
-  現行12B〜27BのローカルVLMは専用画像でも空間位置を正しく読めず、コンテキスト増による遅延（10s→64s）も致命的。まずは切り分けプローブで知覚能力を測ることが重要。
-</div>
-
-<div class="card success" style="margin-bottom: 18px;">
-  <div class="card-title">3. 【評価手法】「数値スコアが最良 ＝ 良い設計」ではない</div>
-  配線長などの代理指標は人間の設計品質と <strong>56%（9/16）</strong>しか一致しなかった。ハードウェアAIの評価には、<strong>自動ルール検証（Tier 1）＋定量的効率（Tier 2）＋ブラインド視覚評価（Tier 3）</strong>の併用が不可欠。
-</div>
-
-<div style="text-align: center; font-size: 20px; font-weight: 700; color: #1e293b; margin-top: 8px;">
-  ご清聴ありがとうございました。ご質問をお待ちしています。
-</div>
-
-<!--
-最後に、本研究のまとめを3点お伝えします。
-1点目、AIによるハードウェア設計では、LLMに生の座標や配線を任せきりにせず、空間のセンスはVLM、物理ルールと配線仕上げは決定論的ツールという分業が最も有効でした。
-2点目、ローカルLLMの検証を通じて、現行12B〜27Bモデルのボトルネックは知識不足ではなく空間的な視覚認識とコンテキスト遅延にあることを定量的に確認しました。
-3点目、配線長などの数値スコアは実際の設計品質と半分強しか一致しないため、自動チェックとブラインド評価を組み合わせた検証の重要性を示しました。
-以上で発表を終わります。ご清聴ありがとうございました。
--->
+---
