@@ -177,7 +177,7 @@ style: |
   .versus .ring { position: absolute; left: 207px; top: 137px; width: 24px; height: 24px; border: 2px solid #f3dc97; border-radius: 50%; box-sizing: border-box; }
   .versus .tag { position: absolute; left: 124px; top: 168px; font-size: 14px; line-height: 24px; color: #f3dc97; background: #0f111a; padding: 0 4px; }
 
-  /* 6 流れ（4枚目でも使用） */
+  /* 7 流れ（4枚目でも使用） */
   .flow { display: grid; grid-template-columns: 1fr 24px 1.4fr 24px 1fr 24px 1fr; align-items: stretch; margin-bottom: 20px; }
   .flow.short { grid-template-columns: 1fr 24px 1.4fr 24px calc((100% - 72px) / 4.4 * 2 + 24px); }
   .flow > div { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: #fff; }
@@ -188,14 +188,14 @@ style: |
   .flow > .end b { color: var(--accent); }
   .flow > .fail { background: var(--raised); border-style: dashed; border-color: #9aa5a2; }
 
-  /* 7 数字つきの所見 */
+  /* 8 数字つきの所見 */
   .find { display: grid; grid-template-columns: 112px 1fr; column-gap: 16px; }
   .find > * { border-top: 1px solid var(--line); padding: 12px 0; }
-  .find .n { font-size: 30px; line-height: 1.6; white-space: nowrap; }
+  .find .n { font-size: 20px; line-height: 1.6; white-space: nowrap; }
   .find .n small { font-size: 18px; color: var(--ink-3); }
   .rows > p { border-top: 1px solid var(--line); padding: 12px 0; margin: 0; }
 
-  /* 10 所要時間 */
+  /* 11 所要時間 */
   .result { display: grid; grid-template-columns: 416px 1fr; gap: 56px; margin-bottom: 16px; }
   .bars { display: grid; gap: 12px; }
   .bars .v { font-size: 30px; line-height: 1.2; }
@@ -204,13 +204,13 @@ style: |
   .bars .b { height: 12px; background: #b3bdba; margin-top: 4px; }
   .bars .b.key { background: var(--accent); }
 
-  /* 11 実例 */
+  /* 12 実例 */
   .strip, .strip-cap { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 24px; margin: 0 0 12px; }
   .strip img { display: block; width: 100%; height: 324px; object-fit: cover; object-position: 20% 50%; border-radius: 8px; }
   .strip-cap > div { font-size: 16px; line-height: 1.5; }
   .strip-cap b { font-weight: 600; font-size: 18px; }
 
-  /* 12 引用 */
+  /* 13 引用 */
   blockquote {
     border: 0;
     margin: 16px 0 32px;
@@ -221,7 +221,7 @@ style: |
   }
   blockquote p { margin: 0 0 16px; }
 
-  /* 14 visualizer */
+  /* 16 visualizer */
   .viewer { display: grid; grid-template-columns: 240px 1fr; gap: 24px; }
   .viewer img { display: block; width: 100%; margin-top: -20px; }
 ---
@@ -408,6 +408,15 @@ style: |
 
 ---
 
+# 例
+
+<div style="display: flex; justify-content: center; gap: 24px;">
+  <img src="assets/layout_example.png" alt="部品が密集した箇所の配置と配線の例" style="height: 520px; border-radius: 8px;">
+  <img src="assets/layout_example_kicad.png" alt="KiCadで表示した、ICの端子まわりの配置と配線の例" style="height: 520px; border-radius: 8px;">
+</div>
+
+---
+
 # 今回の実験の設計思想
 
 <!-- フロー図もHTMLで直接記述しているため、このファイルのテキストを書き換えるだけで編集できます -->
@@ -467,21 +476,21 @@ KiCadという設計ソフトのファイルは数万行のテキストですが
     <h2>① 画像から位置関係を正しく読めない</h2>
     <p class="cap" style="margin-bottom: 12px;">見やすい専用画像を使い、単発の視覚テストを実施</p>
     <div class="find">
-      <div class="n">14<small> / 15問</small></div>
-      <div><code>gemma4:12b</code> が「部品を置ける空きスペースの方向」を聞く質問で「なし」と誤答</div>
-      <div class="n">17<small> / 20問</small></div>
-      <div><code>gemma4:12b</code> が2つの配置案の比較で2枚目を選択。順番を入れ替えても答えが変わらない</div>
-      <div class="n">2<small> / 15問</small></div>
-      <div>よりサイズの大きい <code>bonsai-2:27b</code> の空きスペース判定の正答数。配線の交差判定は<span style="white-space: nowrap;">8 / 15問</span>程度</div>
+      <div class="n">14 / 15問</div>
+      <div><code>gemma4:12b</code> : 「部品を置ける空きスペースの方向」を聞く質問で「なし」と誤答</div>
+      <div class="n">17 / 20問</div>
+      <div><code>gemma4:12b</code> : 2つの配置案からより良い方を選ぶ質問に、まともに答えられなかった（選択肢を入れ替えても2個目を選択していた）</div>
+      <div class="n">2 / 15問</div>
+      <div>よりサイズの大きい <code>bonsai-2:27b</code> で、上の空きスペース判定の問題への正答数</div>
     </div>
   </div>
   <div>
     <h2>② 実タスクで単純なプログラムに勝てない</h2>
     <p class="cap" style="margin-bottom: 12px;">未知基板5課題で <code>gemma4:12b</code> の成績を比較</p>
     <div class="rows">
-      <p>部品を単純に近づけるプログラムやランダム探索に<strong>1度も勝てず</strong></p>
-      <p>履歴に画像が溜まると応答が遅くなる問題は会話リセットで回避し、画像表現も改善したが、その後の検証でもランダムな再配置を上回れなかった</p>
-      <p>位置関係を把握できないまま同じ失敗や細かい移動を繰り返し、実用的な配置改善に至らなかった</p>
+      <p>部品を単純に近づけるスクリプトやランダム探索に<strong>1度も勝てなかった</strong></p>
+      <p>履歴に画像が溜まると応答が遅くなる問題があった。会話の履歴をリセットすることで回避し、画像のレンダリングも改善させたが、追加の検証でもスクリプトの性能を上回れなかった</p>
+      <p>位置関係を把握できないまま、同じ失敗や細かい移動を繰り返し、実用的な配置改善に至らなかった</p>
     </div>
   </div>
 </div>
@@ -700,6 +709,59 @@ Anthropicから出ているドキュメント [Unhobbling agent harnesses](https
 この結果にはいくつか注意点と限界もあります。
 まず、protectorとnrf-coreの比較は過去の実験で見た基板の特徴が分かったため完全なブラインドではありませんでしたが、配線長が13〜20%短いなど数値面でも明確な差がありました。またドローン基板では、ツール側の領域設定バグで不利になった点と、Bare Claudeが製造費の上がるパッド内ビアを4箇所使っていた点があります。さらに16部品を超える規模や基板全体、高速差動ペアはまだ検証できておらず、モデル単体は基板ファイル全体を読むためプライバシー面の配慮も必要です。
 これらを踏まえ、今後は専用ツールで操作を縛るのではなく、隔離環境内での直接編集を中核にしつつ、対象外の誤変更拒否やDRC・パッド内ビア検出といった外側の安全チェックを自動化する構成へ進める予定です。
+-->
+
+---
+
+# まとめ
+
+<p><strong>最初の問い:</strong> LLMを使って効率的かつ高品質な配置配線を実現できるか？</p>
+
+<style scoped>
+table { font-size: 18px; }
+th, td { padding: 12px 16px 12px 0 !important; }
+</style>
+
+<table>
+  <thead>
+    <tr>
+      <th style="width: 264px;">試した方法</th>
+      <th style="width: 440px;">結果</th>
+      <th>分かったこと</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>ローカルLLM＋ツール</strong></td>
+      <td>スクリプトにも勝てなかった</td>
+      <td>画像から必要な文脈を読み取れるほどの性能がなかった</td>
+    </tr>
+    <tr>
+      <td><strong>Frontierモデル＋ツール</strong></td>
+      <td>ルールを書かせるより、直接配置させた方が良かった</td>
+      <td>配置の意図は、ルール越しでは伝わりにくいことが原因と考えられる</td>
+    </tr>
+    <tr>
+      <td><strong class="key">Frontierモデル単体</strong></td>
+      <td>すべての課題で目視での評価が1位・未配線もゼロだった<br>ツール+モデルより数倍速かった</td>
+      <td>必要なスクリプトをモデル自身で書いて、柔軟に配置と配線を処理できることが必要だった？</td>
+    </tr>
+  </tbody>
+</table>
+
+<p class="lead key" style="margin: 24px 0;">→ 基板の一区画であれば、Frontierモデル単体に任せる方法が最も速く、品質も高かった</p>
+
+<div class="rule">
+  <strong>残った課題:</strong> 大規模・高密度な基板での検証と、モデルの自由度を保ったより速くtoken効率の良いハーネスの作成
+</div>
+
+<!--
+最後にまとめです。最初の問いは、LLMを使って効率的かつ高品質な配置配線を実現できるか、でした。
+まずローカルLLMにツールを使わせましたが、画像から位置関係を正しく読めず、部品を近づけるだけのスクリプトにも勝てませんでした。
+次にFrontierモデルとツールを組み合わせました。ルールを書かせて探索プログラムに任せるより、モデルに直接配置させた方が良く、6課題で5勝1敗でした。
+そこでツールを外してモデル単体に任せたところ、5課題すべてで目視評価1位、未配線ゼロとなり、時間も平均9.2分で、ツールと組み合わせた場合より約5倍速く終わりました。
+したがって、基板の一区画であれば、今回比べた中ではFrontierモデル単体に任せる方法が最も速く、品質も高い、というのが今回の結論です。
+ただし、大規模な基板や高密度な基板ではまだ確かめていません。今後はその検証と、モデルの自由度を保ったまま、より速く効率の良いハーネスを作ることが課題です。
 -->
 
 ---
