@@ -1640,7 +1640,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E5%9F%BA%E6%9D%BFpcb%E8%A8%AD%E8%A8%88%E3%81%AE%E5%9F%BA%E6%9C%AC">基板(PCB)設計の基本</h1>
 <div class="pcb-diagram">
   <div class="pcb-panel">
@@ -1679,7 +1679,7 @@ tr.todo-row td {
   </div>
   <div class="card">
     <div class="card-title">② 多層構造とビア</div>
-    同じ層で線は交差できない 
+    同じ層で線は交差できない
     → 多層構造を持つ基板を使い、各層を接続するビアで上下接続（少ないほど良い）
   </div>
   <div class="card">
@@ -2505,7 +2505,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E5%AE%9F%E9%9A%9B%E3%81%AEkicad%E3%81%A7%E3%81%AE%E8%A8%AD%E8%A8%88%E4%BE%8B%E5%9B%9E%E8%B7%AF%E5%9B%B3%E3%81%A8%E3%83%9C%E3%83%BC%E3%83%89%E5%9B%B3">実際のKiCadでの設計例（回路図とボード図）</h1>
 <div class="grid-2" style="margin-top: 4px;">
   <div class="kicad-card">
@@ -3341,7 +3341,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E4%BB%8A%E5%9B%9E%E3%81%AE%E5%AE%9F%E9%A8%93%E3%81%AE%E8%A8%AD%E8%A8%88%E6%80%9D%E6%83%B3">今回の実験の設計思想</h1>
 <div class="flow-stack">
   <div class="flow-panel ng">
@@ -3401,7 +3401,7 @@ tr.todo-row td {
     <div class="card-title">今回の実験： LLMとスクリプトを上手く組み合わせる</div>
     <ul class="small-list">
       <li><strong>LLMに生データを触らせない</strong></li>
-      <li>スクリプトベースのツール（<strong>KiCadが提供するDRC</strong> ＋ <strong>Rust製A*自動配線ツール KiCadAutoRouter</strong> ＋ <strong>自作の制約検証システム(Python)</strong>）を用意してLLMがそれらを呼び出す形に</li>
+      <li>スクリプトベースのツール（<strong>KiCadが提供するDRC</strong> ＋ <strong>Rust製A*自動配線ツール KiCadRoutingTools</strong> ＋ <strong>自作の制約検証システム(Python)</strong>）を用意してLLMがそれらを呼び出す形に</li>
       <li>1手ごとに自動検証し、制約を違反したり、配線が悪化したりした場合はロールバック</li>
     </ul>
   </div>
@@ -4220,7 +4220,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E5%A3%81%E2%91%A0--%E3%83%AD%E3%83%BC%E3%82%AB%E3%83%ABllm%E3%81%A7%E7%9B%B4%E9%9D%A2%E3%81%97%E3%81%9F%E9%99%90%E7%95%8C">壁① — ローカルLLMで直面した限界</h1>
 <p><strong>当初の仮説:</strong> 部品配置 ⇄ 配線は何度もループを回す必要がある → コスト削減のため、Localの小型VLM（<code>gemma4:12b-it-qat</code>、<code>bonsai-2:27b</code>など）を使えばいいのでは？</p>
 <p>→ <strong>厳しいことが分かった</strong></p>
@@ -5057,7 +5057,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E5%A3%81%E2%91%A1--frontier%E3%83%A2%E3%83%87%E3%83%AB%E3%81%AE%E4%BD%BF%E3%81%84%E6%96%B9%E3%82%92%E6%AF%94%E8%BC%83%E3%81%97%E6%AC%A1%E3%81%AE%E4%BB%AE%E8%AA%AC%E3%81%B8">壁② — Frontierモデルの使い方を比較し、次の仮説へ</h1>
 <p>ローカル VLMが難しかったため、<strong>Frontierモデル</strong> （Claude Opus 5.6を使用）を使う方針に切り替え、2つの方法を比較した</p>
 <div class="grid-2" style="margin-top: 12px;">
@@ -5911,7 +5911,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E3%83%AC%E3%82%A4%E3%82%A2%E3%82%A6%E3%83%88%E3%81%AE%E8%89%AF%E3%81%95%E3%82%92%E3%81%A9%E3%81%86%E8%A9%95%E4%BE%A1%E3%81%97%E3%81%9F%E3%81%8B">レイアウトの「良さ」をどう評価したか</h1>
 <table>
 <thead>
@@ -6753,7 +6753,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E6%A4%9C%E8%A8%BC%E7%B5%90%E6%9E%9C%E3%83%A2%E3%83%87%E3%83%AB%E5%8D%98%E4%BD%93-vs-%E3%83%84%E3%83%BC%E3%83%AB%E3%83%A2%E3%83%87%E3%83%AB-vs-%E3%83%84%E3%83%BC%E3%83%AB%E5%8D%98%E4%BD%93">検証結果：モデル単体 vs ツール+モデル vs ツール単体</h1>
 <p>先の仮説を検証するため、専用ツールを与えずファイル直接編集＋<code>kicad-cli drc</code> のみで解かせる <strong>モデル単体</strong> を加え、未知の3基板・全5課題で3手法を比較した。</p>
 <table>
@@ -6773,7 +6773,7 @@ tr.todo-row td {
 <td>0 / 5</td>
 </tr>
 <tr>
-<td><strong>配線失敗数</strong></td>
+<td><strong>未配線ゼロの達成</strong></td>
 <td><strong>5 / 5</strong></td>
 <td>4 / 5</td>
 <td>3 / 5</td>
@@ -6803,7 +6803,7 @@ tr.todo-row td {
 <td>$0.00</td>
 </tr>
 <tr>
-<td><strong>平均配線長</strong></td>
+<td><strong>平均配線長</strong>（※）</td>
 <td><strong>150.7 mm</strong></td>
 <td>174.7 mm</td>
 <td>187.0 mm</td>
@@ -6817,6 +6817,7 @@ tr.todo-row td {
     <li>モデル単体は他二つよりも約5倍も高速だった</li>
     <li>APIのコストはモデル単体とツールの組み合わせであまり変わらなかった</li>
   </ul>
+  <span style="font-size: 14px; color: #475569;">※ 平均配線長は、ツール側に未配線が残ったドローン基板を除く4課題の平均</span>
 </div>
 <footer>AIエージェントによるPCB自動レイアウトについて</footer>
 </section>
@@ -7632,7 +7633,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E5%AE%9F%E9%9A%9B%E3%81%AE%E4%BE%8B%E3%81%AE%E6%AF%94%E8%BC%83%E3%81%AA%E3%81%9C-%E3%83%A2%E3%83%87%E3%83%AB%E5%8D%98%E4%BD%93-%E3%81%8C%E4%B8%8A%E5%9B%9E%E3%81%A3%E3%81%9F%E3%81%AE%E3%81%8B">実際の例の比較：なぜ モデル単体 が上回ったのか</h1>
 <div class="grid-3" style="margin-top: 2px;">
   <div class="fig-box win">
@@ -8480,8 +8481,8 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
-<h1 id="%E3%81%9D%E3%81%86%E3%81%84%E3%81%88%E3%81%B0">そういえば...</h1>
+;" data-marpit-pagination-total="12" data-size="16:9">
+<h1 id="%E3%81%9D%E3%81%86%E3%81%84%E3%81%88%E3%81%B0">そういえば</h1>
 <p>Anthropicから出ているドキュメント <a href="https://claude.dev/blog/unhobbling-agent-harnesses/">Unhobbling agent harnesses</a> にて、ハーネスが逆にモデルの性能を落としうることが指摘されていた</p>
 <blockquote>
 <p>Agent harnesses need to balance adding structure with getting out of Claude’s way.</p>
@@ -9302,7 +9303,7 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E8%80%83%E3%81%88%E3%82%89%E3%82%8C%E3%82%8B%E6%94%B9%E5%96%84%E7%82%B9%E3%81%AB%E3%81%A4%E3%81%84%E3%81%A6">考えられる改善点について</h1>
 <div class="grid-2" style="margin-top: 10px;">
   <div class="card">
@@ -9310,13 +9311,15 @@ tr.todo-row td {
     <ul class="small-list">
       <li>実験は基板の一区画に限定して行ったため、大規模かつ素子の配置密度が高い設計についても同様かは未検証</li>
       <li>特に高密度の基板に対しては配置の綺麗さ等の曖昧さが減って、アルゴリズムベースの手法の方が効率的にできる可能性が高いような気もする</li>
+      <li>目視評価は完全なブラインドではない（5課題中4課題で、評価者が過去に見た基板を見分けられた）</li>
+      <li>ドローン基板の1課題では、配置可能領域の設定バグがツール側に不利に働いた</li>
     </ul>
   </div>
   <div class="card primary">
     <h2>考えられる改善点</h2>
     <ul class="small-list">
-      <li><strong>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</li>
-      <li>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする<strong></li>
+      <li><strong>モデルが生成するようなスクリプトに近い自由度を持ちつつ、さらに高速でtoken効率よく処理ができるようなハーネスにする</strong></li>
+      <li><strong>ローカルLLMを学習させて、作業の一部を肩代わりできるようにする</strong></li>
     </ul>
   </div>
 </div>
@@ -10134,824 +10137,10 @@ tr.todo-row td {
   object-fit: contain;
   display: block;
 }
-;" data-marpit-pagination-total="13" data-size="16:9">
+;" data-marpit-pagination-total="12" data-size="16:9">
 <h1 id="%E3%81%8A%E3%81%BE%E3%81%91-visualizer">おまけ (visualizer)</h1>
 <p>LLMが自動で配線しているとき、何が行われているかわからず、その後の変更の方針決めに著しく支障をきたしたため作成</p>
-<footer>AIエージェントによるPCB自動レイアウトについて</footer>
-</section>
-</foreignObject></svg><svg data-marpit-svg="" viewBox="0 0 1280 720"><foreignObject width="1280" height="720"><section id="13" data-paginate="true" data-footer="AIエージェントによるPCB自動レイアウトについて" data-theme="default" data-style="section {
-  font-family: &quot;Noto Sans CJK JP&quot;, &quot;Hiragino Kaku Gothic ProN&quot;, &quot;Yu Gothic&quot;, sans-serif;
-  background-color: #ffffff;
-  color: #1f2937;
-  font-size: 20px;
-  line-height: 1.5;
-  padding: 40px 56px 52px 56px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start !important;
-}
-section.lead {
-  justify-content: center !important;
-  text-align: left;
-  padding: 60px 72px;
-}
-section.lead h1 {
-  font-size: 38px;
-  line-height: 1.3;
-  color: #0f172a;
-  border-bottom: none;
-  padding-bottom: 0;
-  margin-bottom: 16px;
-}
-section.lead p.subtitle {
-  font-size: 22px;
-  color: #1d4ed8;
-  font-weight: 600;
-  margin-top: 0;
-  margin-bottom: 36px;
-}
-section.lead p.meta {
-  font-size: 18px;
-  color: #475569;
-  margin-bottom: 40px;
-}
-section.lead .hook {
-  border-left: 4px solid #1d4ed8;
-  background: #f8fafc;
-  padding: 14px 20px;
-  font-size: 20px;
-  color: #1e293b;
-  border-radius: 0 6px 6px 0;
-}
-h1 {
-  font-size: 28px;
-  color: #0f172a;
-  border-bottom: 2px solid #e2e8f0;
-  padding-bottom: 8px;
-  margin-top: 0;
-  margin-bottom: 18px;
-}
-h2 {
-  font-size: 20px;
-  color: #1e40af;
-  margin: 0 0 8px 0;
-}
-ul {
-  margin: 6px 0;
-  padding-left: 1.25em;
-}
-li {
-  margin-bottom: 6px;
-}
-code {
-  background: #f1f5f9;
-  color: #0f172a;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 0.88em;
-}
-footer {
-  font-size: 12px;
-  color: #94a3b8;
-  left: 56px;
-  bottom: 18px;
-}
-section::after {
-  font-size: 13px;
-  color: #64748b;
-  right: 56px;
-  bottom: 18px;
-}
-.grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  margin-top: 10px;
-}
-.grid-3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 16px;
-  margin-top: 10px;
-}
-.card {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 14px 16px;
-  font-size: 17px;
-  line-height: 1.45;
-}
-.card.danger {
-  background: #fef2f2;
-  border-color: #fca5a5;
-}
-.card.primary {
-  background: #eff6ff;
-  border-color: #93c5fd;
-}
-.card.success {
-  background: #f0fdf4;
-  border-color: #86efac;
-}
-.card-title {
-  font-size: 17px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 6px;
-}
-.stat {
-  font-size: 26px;
-  font-weight: 700;
-  color: #b91c1c;
-  margin: 4px 0 8px 0;
-}
-.stat.blue {
-  color: #1d4ed8;
-}
-.callout {
-  background: #f8fafc;
-  border-left: 4px solid #1d4ed8;
-  padding: 10px 16px;
-  margin-top: 14px;
-  font-size: 17px;
-  border-radius: 0 6px 6px 0;
-}
-.callout.todo {
-  background: #fffbeb;
-  border: 1.5px dashed #d97706;
-  border-left: 5px solid #d97706;
-  border-radius: 6px;
-  color: #78350f;
-}
-table {
-  display: table !important;
-  width: 100% !important;
-  border-collapse: collapse;
-  font-size: 15.5px;
-  margin-top: 6px;
-}
-th {
-  background: #f1f5f9;
-  color: #0f172a;
-  font-weight: 700;
-  text-align: left;
-  padding: 8px 10px;
-  border-bottom: 2px solid #cbd5e1;
-  white-space: nowrap;
-}
-td {
-  padding: 8px 10px;
-  border-bottom: 1px solid #e2e8f0;
-  vertical-align: top;
-}
-tr.todo-row td {
-  background: #fffbeb;
-  color: #92400e;
-  border-bottom: 1.5px dashed #f59e0b;
-}
-.diagram-wrap {
-  text-align: center;
-  margin: 4px 0 10px 0;
-}
-.diagram-wrap img {
-  max-width: 100%;
-  height: auto;
-}
-.fig-box {
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 10px;
-  background: #f8fafc;
-}
-.fig-box.win {
-  border-color: #16a34a;
-  background: #f0fdf4;
-}
-.fig-box.mid {
-  border-color: #2563eb;
-  background: #eff6ff;
-}
-.fig-box.lose {
-  border-color: #dc2626;
-  background: #fef2f2;
-}
-.badge.mid { background: #dbeafe; color: #1e40af; }
-.fig-box img {
-  width: 100%;
-  border-radius: 4px;
-  display: block;
-  margin: 6px 0;
-}
-.fig-cap {
-  font-size: 15px;
-  line-height: 1.4;
-  margin-top: 6px;
-}
-.badge {
-  display: inline-block;
-  font-size: 13px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 4px;
-  margin-right: 6px;
-}
-.badge.ok { background: #dcfce7; color: #166534; }
-.badge.ng { background: #fee2e2; color: #991b1b; }
-.badge.wip { background: #fef3c7; color: #92400e; }
-.small-list {
-  font-size: 17px;
-  line-height: 1.45;
-}
-.small-list li {
-  margin-bottom: 5px;
-}
-/* Slide 2: Editable HTML+SVG diagram */
-.pcb-diagram {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 4px 0 12px 0;
-}
-.pcb-panel {
-  background: #f8fafc;
-  border: 1.5px solid #cbd5e1;
-  border-radius: 10px;
-  padding: 10px 14px 8px 14px;
-  text-align: center;
-}
-.pcb-panel.right {
-  border-color: #1d4ed8;
-}
-.pcb-panel-title {
-  font-size: 17px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 4px;
-}
-.pcb-mid-arrow {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: #334155;
-  font-size: 14px;
-  font-weight: 700;
-  min-width: 82px;
-}
-.pcb-mid-arrow .arrow-glyph {
-  font-size: 30px;
-  line-height: 1;
-  color: #475569;
-  margin-top: 2px;
-}
-.art-box {
-  position: relative;
-  margin: 0 auto;
-}
-.art-box img {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.art-lbl {
-  position: absolute;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.2;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
-}
-.art-lbl.left {
-  transform: translate(0, -50%);
-}
-.art-lbl.via-tag {
-  transform: translate(0, -50%);
-  background: #fffbeb;
-  border: 1.5px solid #d97706;
-  color: #92400e;
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 13px;
-}
-/* Slide 3: Pure HTML/CSS editable workflow comparison */
-.flow-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 2px 0 12px 0;
-}
-.flow-panel {
-  border-radius: 10px;
-  padding: 10px 16px 12px 16px;
-  border: 1.5px solid #cbd5e1;
-  background: #f8fafc;
-}
-.flow-panel.ng {
-  background: #fef2f2;
-  border-color: #fca5a5;
-}
-.flow-panel.ok {
-  background: #eff6ff;
-  border-color: #93c5fd;
-}
-.flow-heading {
-  font-size: 15px;
-  font-weight: 700;
-  margin-bottom: 8px;
-}
-.flow-panel.ng .flow-heading { color: #991b1b; }
-.flow-panel.ok .flow-heading { color: #1e40af; }
-.flow-row {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-.flow-box {
-  flex: 1;
-  background: #ffffff;
-  border: 1.5px solid #94a3b8;
-  border-radius: 6px;
-  padding: 8px 10px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-.flow-panel.ng .flow-box { border-color: #dc2626; }
-.flow-panel.ok .flow-box { border-color: #1d4ed8; }
-.flow-box.narrow { flex: 0.65; }
-.flow-box.wide { flex: 1.45; }
-.flow-box.result-ng {
-  background: #fee2e2;
-  border-color: #dc2626;
-}
-.flow-box.result-ok {
-  background: #dcfce7;
-  border-color: #0f766e;
-}
-.flow-box-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #0f172a;
-  line-height: 1.3;
-}
-.flow-box.result-ng .flow-box-title { color: #991b1b; }
-.flow-box.result-ok .flow-box-title { color: #065f46; }
-.flow-box-sub {
-  font-size: 12.5px;
-  color: #475569;
-  margin-top: 2px;
-  line-height: 1.3;
-}
-.flow-arrow {
-  display: flex;
-  align-items: center;
-  font-size: 20px;
-  font-weight: 700;
-  color: #475569;
-}
-.flow-panel.ng .flow-arrow { color: #dc2626; }
-.flow-panel.ok .flow-arrow { color: #1d4ed8; }
-/* Slide 3: Real KiCad schematic &amp; board view */
-.kicad-card {
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
-  display: flex;
-  flex-direction: column;
-}
-.kicad-canvas {
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  height: 410px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: 6px;
-  box-sizing: border-box;
-}
-.kicad-canvas.dark {
-  background: #0f111a;
-  border-color: #1e293b;
-}
-.kicad-canvas img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-" lang="en-US" data-marpit-pagination="13" style="--paginate:true;--footer:AIエージェントによるPCB自動レイアウトについて;--theme:default;--style:section {
-  font-family: &quot;Noto Sans CJK JP&quot;, &quot;Hiragino Kaku Gothic ProN&quot;, &quot;Yu Gothic&quot;, sans-serif;
-  background-color: #ffffff;
-  color: #1f2937;
-  font-size: 20px;
-  line-height: 1.5;
-  padding: 40px 56px 52px 56px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-start !important;
-}
-section.lead {
-  justify-content: center !important;
-  text-align: left;
-  padding: 60px 72px;
-}
-section.lead h1 {
-  font-size: 38px;
-  line-height: 1.3;
-  color: #0f172a;
-  border-bottom: none;
-  padding-bottom: 0;
-  margin-bottom: 16px;
-}
-section.lead p.subtitle {
-  font-size: 22px;
-  color: #1d4ed8;
-  font-weight: 600;
-  margin-top: 0;
-  margin-bottom: 36px;
-}
-section.lead p.meta {
-  font-size: 18px;
-  color: #475569;
-  margin-bottom: 40px;
-}
-section.lead .hook {
-  border-left: 4px solid #1d4ed8;
-  background: #f8fafc;
-  padding: 14px 20px;
-  font-size: 20px;
-  color: #1e293b;
-  border-radius: 0 6px 6px 0;
-}
-h1 {
-  font-size: 28px;
-  color: #0f172a;
-  border-bottom: 2px solid #e2e8f0;
-  padding-bottom: 8px;
-  margin-top: 0;
-  margin-bottom: 18px;
-}
-h2 {
-  font-size: 20px;
-  color: #1e40af;
-  margin: 0 0 8px 0;
-}
-ul {
-  margin: 6px 0;
-  padding-left: 1.25em;
-}
-li {
-  margin-bottom: 6px;
-}
-code {
-  background: #f1f5f9;
-  color: #0f172a;
-  padding: 1px 5px;
-  border-radius: 4px;
-  font-size: 0.88em;
-}
-footer {
-  font-size: 12px;
-  color: #94a3b8;
-  left: 56px;
-  bottom: 18px;
-}
-section::after {
-  font-size: 13px;
-  color: #64748b;
-  right: 56px;
-  bottom: 18px;
-}
-.grid-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
-  margin-top: 10px;
-}
-.grid-3 {
-  display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  gap: 16px;
-  margin-top: 10px;
-}
-.card {
-  background: #f8fafc;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 14px 16px;
-  font-size: 17px;
-  line-height: 1.45;
-}
-.card.danger {
-  background: #fef2f2;
-  border-color: #fca5a5;
-}
-.card.primary {
-  background: #eff6ff;
-  border-color: #93c5fd;
-}
-.card.success {
-  background: #f0fdf4;
-  border-color: #86efac;
-}
-.card-title {
-  font-size: 17px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 6px;
-}
-.stat {
-  font-size: 26px;
-  font-weight: 700;
-  color: #b91c1c;
-  margin: 4px 0 8px 0;
-}
-.stat.blue {
-  color: #1d4ed8;
-}
-.callout {
-  background: #f8fafc;
-  border-left: 4px solid #1d4ed8;
-  padding: 10px 16px;
-  margin-top: 14px;
-  font-size: 17px;
-  border-radius: 0 6px 6px 0;
-}
-.callout.todo {
-  background: #fffbeb;
-  border: 1.5px dashed #d97706;
-  border-left: 5px solid #d97706;
-  border-radius: 6px;
-  color: #78350f;
-}
-table {
-  display: table !important;
-  width: 100% !important;
-  border-collapse: collapse;
-  font-size: 15.5px;
-  margin-top: 6px;
-}
-th {
-  background: #f1f5f9;
-  color: #0f172a;
-  font-weight: 700;
-  text-align: left;
-  padding: 8px 10px;
-  border-bottom: 2px solid #cbd5e1;
-  white-space: nowrap;
-}
-td {
-  padding: 8px 10px;
-  border-bottom: 1px solid #e2e8f0;
-  vertical-align: top;
-}
-tr.todo-row td {
-  background: #fffbeb;
-  color: #92400e;
-  border-bottom: 1.5px dashed #f59e0b;
-}
-.diagram-wrap {
-  text-align: center;
-  margin: 4px 0 10px 0;
-}
-.diagram-wrap img {
-  max-width: 100%;
-  height: auto;
-}
-.fig-box {
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 10px;
-  background: #f8fafc;
-}
-.fig-box.win {
-  border-color: #16a34a;
-  background: #f0fdf4;
-}
-.fig-box.mid {
-  border-color: #2563eb;
-  background: #eff6ff;
-}
-.fig-box.lose {
-  border-color: #dc2626;
-  background: #fef2f2;
-}
-.badge.mid { background: #dbeafe; color: #1e40af; }
-.fig-box img {
-  width: 100%;
-  border-radius: 4px;
-  display: block;
-  margin: 6px 0;
-}
-.fig-cap {
-  font-size: 15px;
-  line-height: 1.4;
-  margin-top: 6px;
-}
-.badge {
-  display: inline-block;
-  font-size: 13px;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 4px;
-  margin-right: 6px;
-}
-.badge.ok { background: #dcfce7; color: #166534; }
-.badge.ng { background: #fee2e2; color: #991b1b; }
-.badge.wip { background: #fef3c7; color: #92400e; }
-.small-list {
-  font-size: 17px;
-  line-height: 1.45;
-}
-.small-list li {
-  margin-bottom: 5px;
-}
-/* Slide 2: Editable HTML+SVG diagram */
-.pcb-diagram {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 4px 0 12px 0;
-}
-.pcb-panel {
-  background: #f8fafc;
-  border: 1.5px solid #cbd5e1;
-  border-radius: 10px;
-  padding: 10px 14px 8px 14px;
-  text-align: center;
-}
-.pcb-panel.right {
-  border-color: #1d4ed8;
-}
-.pcb-panel-title {
-  font-size: 17px;
-  font-weight: 700;
-  color: #0f172a;
-  margin-bottom: 4px;
-}
-.pcb-mid-arrow {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  color: #334155;
-  font-size: 14px;
-  font-weight: 700;
-  min-width: 82px;
-}
-.pcb-mid-arrow .arrow-glyph {
-  font-size: 30px;
-  line-height: 1;
-  color: #475569;
-  margin-top: 2px;
-}
-.art-box {
-  position: relative;
-  margin: 0 auto;
-}
-.art-box img {
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-.art-lbl {
-  position: absolute;
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.2;
-  white-space: nowrap;
-  transform: translate(-50%, -50%);
-}
-.art-lbl.left {
-  transform: translate(0, -50%);
-}
-.art-lbl.via-tag {
-  transform: translate(0, -50%);
-  background: #fffbeb;
-  border: 1.5px solid #d97706;
-  color: #92400e;
-  border-radius: 6px;
-  padding: 4px 10px;
-  font-size: 13px;
-}
-/* Slide 3: Pure HTML/CSS editable workflow comparison */
-.flow-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 2px 0 12px 0;
-}
-.flow-panel {
-  border-radius: 10px;
-  padding: 10px 16px 12px 16px;
-  border: 1.5px solid #cbd5e1;
-  background: #f8fafc;
-}
-.flow-panel.ng {
-  background: #fef2f2;
-  border-color: #fca5a5;
-}
-.flow-panel.ok {
-  background: #eff6ff;
-  border-color: #93c5fd;
-}
-.flow-heading {
-  font-size: 15px;
-  font-weight: 700;
-  margin-bottom: 8px;
-}
-.flow-panel.ng .flow-heading { color: #991b1b; }
-.flow-panel.ok .flow-heading { color: #1e40af; }
-.flow-row {
-  display: flex;
-  align-items: stretch;
-  gap: 8px;
-}
-.flow-box {
-  flex: 1;
-  background: #ffffff;
-  border: 1.5px solid #94a3b8;
-  border-radius: 6px;
-  padding: 8px 10px;
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-}
-.flow-panel.ng .flow-box { border-color: #dc2626; }
-.flow-panel.ok .flow-box { border-color: #1d4ed8; }
-.flow-box.narrow { flex: 0.65; }
-.flow-box.wide { flex: 1.45; }
-.flow-box.result-ng {
-  background: #fee2e2;
-  border-color: #dc2626;
-}
-.flow-box.result-ok {
-  background: #dcfce7;
-  border-color: #0f766e;
-}
-.flow-box-title {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #0f172a;
-  line-height: 1.3;
-}
-.flow-box.result-ng .flow-box-title { color: #991b1b; }
-.flow-box.result-ok .flow-box-title { color: #065f46; }
-.flow-box-sub {
-  font-size: 12.5px;
-  color: #475569;
-  margin-top: 2px;
-  line-height: 1.3;
-}
-.flow-arrow {
-  display: flex;
-  align-items: center;
-  font-size: 20px;
-  font-weight: 700;
-  color: #475569;
-}
-.flow-panel.ng .flow-arrow { color: #dc2626; }
-.flow-panel.ok .flow-arrow { color: #1d4ed8; }
-/* Slide 3: Real KiCad schematic &amp; board view */
-.kicad-card {
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 10px 12px;
-  background: #f8fafc;
-  display: flex;
-  flex-direction: column;
-}
-.kicad-canvas {
-  border-radius: 6px;
-  border: 1px solid #cbd5e1;
-  background: #ffffff;
-  height: 410px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: 6px;
-  box-sizing: border-box;
-}
-.kicad-canvas.dark {
-  background: #0f111a;
-  border-color: #1e293b;
-}
-.kicad-canvas img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-;" data-marpit-pagination-total="13" data-size="16:9">
+<img src="assets/visualizer.png" style="max-height: 295px; object-fit: contain;" alt="visualizer" />
 <footer>AIエージェントによるPCB自動レイアウトについて</footer>
 </section>
 <script>!function(){"use strict";const t={h1:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"1"},style:"display: block; font-size: 2em; margin-block-start: 0.67em; margin-block-end: 0.67em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},h2:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"2"},style:"display: block; font-size: 1.5em; margin-block-start: 0.83em; margin-block-end: 0.83em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},h3:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"3"},style:"display: block; font-size: 1.17em; margin-block-start: 1em; margin-block-end: 1em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},h4:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"4"},style:"display: block; margin-block-start: 1.33em; margin-block-end: 1.33em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},h5:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"5"},style:"display: block; font-size: 0.83em; margin-block-start: 1.67em; margin-block-end: 1.67em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},h6:{proto:()=>HTMLHeadingElement,attrs:{role:"heading","aria-level":"6"},style:"display: block; font-size: 0.67em; margin-block-start: 2.33em; margin-block-end: 2.33em; margin-inline-start: 0px; margin-inline-end: 0px; font-weight: bold;"},span:{proto:()=>HTMLSpanElement},pre:{proto:()=>HTMLElement,style:"display: block; font-family: monospace; white-space: pre; margin: 1em 0; --marp-auto-scaling-white-space: pre;"}},e="data-marp-auto-scaling-wrapper",i="data-marp-auto-scaling-svg",n="data-marp-auto-scaling-container";class s extends HTMLElement{container;containerSize;containerObserver;svg;svgComputedStyle;svgPreserveAspectRatio="xMinYMid meet";wrapper;wrapperSize;wrapperObserver;constructor(){super();const t=t=>([e])=>{const{width:i,height:n}=e.contentRect;this[t]={width:i,height:n},this.updateSVGRect()};this.attachShadow({mode:"open"}),this.containerObserver=new ResizeObserver(t("containerSize")),this.wrapperObserver=new ResizeObserver((...e)=>{t("wrapperSize")(...e),this.flushSvgDisplay()})}static get observedAttributes(){return["data-downscale-only"]}connectedCallback(){this.shadowRoot.innerHTML=`\n<style>\n  svg[${i}] { display: block; width: 100%; height: auto; vertical-align: top; }\n  span[${n}] { display: table; white-space: var(--marp-auto-scaling-white-space, nowrap); width: max-content; }\n</style>\n<div ${e}>\n  <svg part="svg" ${i}>\n    <foreignObject><span ${n}><slot></slot></span></foreignObject>\n  </svg>\n</div>\n    `.split(/\n\s*/).join(""),this.wrapper=this.shadowRoot.querySelector(`div[${e}]`)??void 0;const t=this.svg;this.svg=this.wrapper?.querySelector(`svg[${i}]`)??void 0,this.svg!==t&&(this.svgComputedStyle=this.svg?window.getComputedStyle(this.svg):void 0),this.container=this.svg?.querySelector(`span[${n}]`)??void 0,this.observe()}disconnectedCallback(){this.svg=void 0,this.svgComputedStyle=void 0,this.wrapper=void 0,this.container=void 0,this.observe()}attributeChangedCallback(){this.observe()}flushSvgDisplay(){const{svg:t}=this;t&&(t.style.display="inline",requestAnimationFrame(()=>{t.style.display=""}))}observe(){this.containerObserver.disconnect(),this.wrapperObserver.disconnect(),this.wrapper&&this.wrapperObserver.observe(this.wrapper),this.container&&this.containerObserver.observe(this.container),this.svgComputedStyle&&this.observeSVGStyle(this.svgComputedStyle)}observeSVGStyle(t){const e=()=>{const i=(()=>{const e=t.getPropertyValue("--preserve-aspect-ratio");if(e)return e.trim();return`x${(({textAlign:t,direction:e})=>{if(t.endsWith("left"))return"Min";if(t.endsWith("right"))return"Max";if("start"===t||"end"===t){let i="rtl"===e;return"end"===t&&(i=!i),i?"Max":"Min"}return"Mid"})(t)}YMid meet`})();i!==this.svgPreserveAspectRatio&&(this.svgPreserveAspectRatio=i,this.updateSVGRect()),t===this.svgComputedStyle&&requestAnimationFrame(e)};e()}updateSVGRect(){let t=Math.ceil(this.containerSize?.width??0);const e=Math.ceil(this.containerSize?.height??0);void 0!==this.dataset.downscaleOnly&&(t=Math.max(t,this.wrapperSize?.width??0));const i=this.svg?.querySelector(":scope > foreignObject");if(i?.setAttribute("width",`${t}`),i?.setAttribute("height",`${e}`),this.svg&&(this.svg.setAttribute("viewBox",`0 0 ${t} ${e}`),this.svg.setAttribute("preserveAspectRatio",this.svgPreserveAspectRatio),this.svg.style.height=t<=0||e<=0?"0":""),this.container){const t=this.svgPreserveAspectRatio.toLowerCase();this.container.style.marginLeft=t.startsWith("xmid")||t.startsWith("xmax")?"auto":"0",this.container.style.marginRight=t.startsWith("xmi")?"auto":"0"}}}const r=(t,{attrs:e={},style:i})=>class extends t{constructor(...t){super(...t);for(const[t,i]of Object.entries(e))this.hasAttribute(t)||this.setAttribute(t,i);this._shadow()}static get observedAttributes(){return["data-auto-scaling"]}connectedCallback(){this._update()}attributeChangedCallback(){this._update()}_shadow(){if(!this.shadowRoot)try{this.attachShadow({mode:"open"})}catch(t){if(!(t instanceof Error&&"NotSupportedError"===t.name))throw t}return this.shadowRoot}_update(){const t=this._shadow();if(t){const e=i?`<style>:host { ${i} }</style>`:"";let n="<slot></slot>";const{autoScaling:s}=this.dataset;if(void 0!==s){n=`<marp-auto-scaling exportparts="svg:auto-scaling" ${"downscale-only"===s?"data-downscale-only":""}>${n}</marp-auto-scaling>`}t.innerHTML=e+n}}};let o;const a=()=>o??(o=!!document.createElement("div",{is:"marp-auto-scaling"}).outerHTML.startsWith("<div is"),o),l=Symbol();let c;const d="marpitSVGPolyfill:setZoomFactor,",h=Symbol(),g=Symbol();const p=()=>{const t="Apple Computer, Inc."===navigator.vendor,e=t?[v]:[],i={then:e=>(t?(async()=>{if(void 0===c){const t=document.createElement("canvas");t.width=10,t.height=10;const e=t.getContext("2d"),i=new Image(10,10),n=new Promise(t=>{i.addEventListener("load",()=>t())});i.crossOrigin="anonymous",i.src="data:image/svg+xml;charset=utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2210%22%20height%3D%2210%22%20viewBox%3D%220%200%201%201%22%3E%3CforeignObject%20width%3D%221%22%20height%3D%221%22%20requiredExtensions%3D%22http%3A%2F%2Fwww.w3.org%2F1999%2Fxhtml%22%3E%3Cdiv%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F1999%2Fxhtml%22%20style%3D%22width%3A%201px%3B%20height%3A%201px%3B%20background%3A%20red%3B%20position%3A%20relative%22%3E%3C%2Fdiv%3E%3C%2FforeignObject%3E%3C%2Fsvg%3E",await n,e.drawImage(i,0,0),c=e.getImageData(5,5,1,1).data[3]<128}return c})().then(t=>{null==e||e(t?[v]:[])}):null==e||e([]),i)};return Object.assign(e,i)};let m,u;function v(t){const e="object"==typeof t&&t.target||document,i="object"==typeof t?t.zoom:t;window[g]||(Object.defineProperty(window,g,{configurable:!0,value:!0}),document.body.style.zoom=1.0001,document.body.offsetHeight,document.body.style.zoom=1,window.addEventListener("message",({data:t,origin:e})=>{if(e===window.origin)try{if(t&&"string"==typeof t&&t.startsWith(d)){const[,e]=t.split(","),i=Number.parseFloat(e);Number.isNaN(i)||(u=i)}}catch(t){console.error(t)}}));let n=!1;Array.from(e.querySelectorAll("svg[data-marpit-svg]"),t=>{var e,s,r,o;t.style.transform||(t.style.transform="translateZ(0)");const a=i||u||t.currentScale||1;m!==a&&(m=a,n=a);const l=t.getBoundingClientRect(),{length:c}=t.children;for(let i=0;i<c;i+=1){const n=t.children[i];if(n.getScreenCTM){const t=n.getScreenCTM();if(t){const i=null!==(s=null===(e=n.x)||void 0===e?void 0:e.baseVal.value)&&void 0!==s?s:0,c=null!==(o=null===(r=n.y)||void 0===r?void 0:r.baseVal.value)&&void 0!==o?o:0,d=n.children.length;for(let e=0;e<d;e+=1){const s=n.children[e];if("SECTION"===s.tagName){const{style:e}=s;e.transformOrigin||(e.transformOrigin=`${-i}px ${-c}px`),e.transform=`scale(${a}) matrix(${t.a}, ${t.b}, ${t.c}, ${t.d}, ${t.e-l.left}, ${t.f-l.top}) translateZ(0.0001px)`;break}}}}}}),!1!==n&&Array.from(e.querySelectorAll("iframe"),({contentWindow:t})=>{null==t||t.postMessage(`${d}${n}`,"null"===window.origin?"*":window.origin)})}function w({once:t=!1,target:e=document}={}){const i=function(t=document){if(t[h])return t[h];let e=!0;const i=()=>{e=!1,delete t[h]};Object.defineProperty(t,h,{configurable:!0,value:i});let n=[],s=!1;(async()=>{try{n=await p()}finally{s=!0}})();const r=()=>{for(const e of n)e({target:t});s&&0===n.length||e&&window.requestAnimationFrame(r)};return r(),i}(e);return t?(i(),()=>{}):i}m=1,u=void 0;const b=Symbol(),y=(e=document)=>{if("undefined"==typeof window)throw new Error("Marp Core's browser script is valid only in browser context.");if(((e=document)=>{const i=window[l];i||customElements.define("marp-auto-scaling",s);for(const n of Object.keys(t)){const s=`marp-${n}`,o=t[n].proto();a()&&o!==HTMLElement?i||customElements.define(s,r(o,{style:t[n].style}),{extends:n}):(i||customElements.define(s,r(HTMLElement,t[n])),e.querySelectorAll(`${n}[is="${s}"]`).forEach(t=>{t.outerHTML=t.outerHTML.replace(new RegExp(`^<${n}`,"i"),`<${s}`).replace(new RegExp(`</${n}>$`,"i"),`</${s}>`)}))}window[l]=!0})(e),e[b])return e[b];const i=w({target:e}),n=()=>{i(),delete e[b]},o=Object.assign(n,{cleanup:n,update:()=>y(e)});return Object.defineProperty(e,b,{configurable:!0,value:o}),o},f=document.currentScript;y(f?f.getRootNode():document)}();
