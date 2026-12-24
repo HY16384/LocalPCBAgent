@@ -230,11 +230,11 @@ style: |
 <!-- _paginate: false -->
 <!-- _footer: "" -->
 
-# AIエージェントによる<br>PCB自動レイアウトについて
+# AIエージェントによる<br>PCB自動レイアウト設計について
 
-<p class="lead"><span class="key">Local LLM・ツール・モデルの組み合わせの比較から見えたこと</span><br>LLMを使って効率的かつ高品質な配置配線を実現できるか？</p>
+<p><span class="lead key">LLMを使って効率的かつ高品質な配置配線を実現できるか？</span><br>Local LLM・ツール・モデルの組み合わせの比較から見えたこと</p>
 
-<p class="meta">[氏名] ／ [所属] ／ [発表日]</p>
+<p class="meta">03260458 / 山田智貴</p>
 
 <!--
 本日は、AIエージェントを使ってプリント基板（PCB）の自動レイアウトを検証したプロジェクトについて発表します。
