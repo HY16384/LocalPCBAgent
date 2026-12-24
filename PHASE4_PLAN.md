@@ -1,6 +1,6 @@
 # Phase 4: one command for the new default, and a first private board
 
-Status: design approved on 2026-12-24, built as `python -m pcb_agent`. Nothing of the drone board has gone to Claude.
+Status: built as `python -m pcb_agent` and tested on the drone board on 2026-12-24. **Bare Claude beat it** (section 8, results). What follows from that is open (section 11).
 
 ## 1. The command
 
@@ -204,17 +204,51 @@ Looked at read-only; every test ran on scratch copies. Nothing was sent to Claud
 
 A cap stops new requests, so the last one can end a few cents above it.
 
+### Results (2026-12-24)
+
+| | Bare Claude | Full command | Engine alone |
+|---|---|---|---|
+| **Your blind ranking** | **1st** | 2nd | 3rd |
+| Open connections | **0** | 1 (`GHA`) | 2 (`GHB`, `SWB`) |
+| Errors added, changes outside the block | none | none | none |
+| Tracks and vias of the 9 nets (yours: 39 mm, 8) | 33 mm, 8 | 30 mm, 8, `GHA` missing | 43 mm, 11, `GHB` missing |
+| Time | **6 min** | 57 min | 52 min |
+| Requests, list price | 13, $1.51 | 24, $2.01 | 0 |
+
+All together: 37 requests and $3.53 of 120 and $10. Bare Claude's numbers include the check of the wall (2 requests, $0.04).
+
+**By the rule set before the run,** the full command was not worth its price here, and the engine adds little on such a block. One block, one run each: a hint, not a proof.
+
+**Why the command lost,** from its log:
+
+1. **It could not say what it wanted.** In the fix round Claude had the right idea, to run `GHA` straight between the two pads of C110. That is what bare Claude drew: 1.1 mm at 0.16 mm width. Our tools only take "move this part" and "reroute this net", so the router decides the path. Moving C110 also tore off its `SWA` link, which the tools then refused to restore.
+2. **Our working area shut out the best place for R112.** The area is drawn around the scattered parts plus a margin and ended at y = 1.4 mm. You had R112 at y = 0.6, and so did bare Claude. The full command and the engine were not allowed there. This is a bug of ours, and it made the test unfair to those two. It explains R112, but not the open `GHA`.
+3. **Narrower tracks:** our spec allowed 0.2 mm on gate and bootstrap nets, bare Claude kept the 0.3 mm of the net class nearly everywhere.
+
+**The fix round did work** in its first real use: `GHB` was closed, no fault was added, and the better board was kept.
+
+**Checked about bare Claude:** its log has no download, no board tool but `kicad-cli`, and no path outside its folder. C120, R120 and R112 stand within 0.3 mm of your places; the full command found the same places for C120 and R120. The likely reason is the copper that stayed on the board, not memory, since the repository is private. It cannot be proven.
+
+**Before using that board:** it has vias in or at pads (`GHB` at U101 pin 16 and R120, `HSG` at Q102 and R120, `BSTB` at C120) marked filled and capped, which the board house must then do. Your own board has vias in several of the same pads, not marked as filled. The mark came from our router's leftovers in the start board. Motor cells 2 to 4 are thinned out in it, so it is a test result, not a file to adopt.
+
+**What went out beyond the dry run:** bare Claude also got your account's e-mail address, which Claude Code adds itself, and your login name, through a file listing.
+
 ## 9. Steps
 
 1. **Build, no Claude calls** (done). The stages, Tier 1, resuming and `--dry-run`, `--unlock`, and the hole spacing of a `.kicad_dru`, with tests on a stand-in for Claude. Then `--engine-only` for real on a small known block: the mixer's `IC1` finished in 43 minutes with nothing open, no error added and cost 1894 against 1953 for the designer's layout. The run also showed a bug, now fixed: 4 old errors elsewhere on the board were called new, because KiCad had named another pad beside the same track. It would have started a paid fix for nothing.
 2. **Check the reviewer** on the 8 ranked boards (done, section 5).
-3. **Dry run on the drone board** (done, waiting for you). You read what would be sent.
-4. **The test run** of the three arms, after your go. The script for bare Claude is written then.
-5. **Results** into this file. No pushes.
+3. **Dry run on the drone board** (done).
+4. **The test run** of the three arms (done, `scripts/p5_bare.py` for bare Claude).
+5. **Results** into this file (done). No pushes.
 
 ## 10. Permission
 
 - **Given on 2026-12-24:** the design in sections 1 to 6, and the reviewer check on the 8 step 4 boards within 16 requests and $2.
-- **Needed:** sending the drone block to Claude, after you have read the dry run: 60 requests and $5 for the full command, and the same for bare Claude. For bare Claude this includes letting it use tools, inside the wall, and letting it read the whole board.
+- **Given on 2026-12-24:** the three arms on the drone block, up to 120 requests and $10. The repository `Drone-Hardware` is private.
 
-**One question:** is the GitHub repository `Drone-Hardware` public?
+## 11. Proposed next: does bare Claude also win on the known blocks?
+
+- **Test:** bare Claude on `protector` and `nrf-core`, two runs each, from the same start boards as in step 4 of Phase 3. Then a blind ranking against the four boards you chose there, which exist already.
+- **Price:** about $6 and half an hour; at most $12 ($3 a run) and 160 requests.
+- **If it wins at least 3 of 4,** Claude editing the file becomes the default draft. The command keeps what bare Claude lacks: the wall, the checks for faults and for changes outside the block, resuming, the comparison after a fix, and stitching.
+- **If not,** the present command stays, and the working area (reason 2) is fixed first.
