@@ -14,9 +14,8 @@ from pcb_agent.manager import EFFORT, MODEL, _env
 ROOT = Path(f"/tmp/pcb-bare-{os.getpid()}")   # runs beside each other cannot see each other
 SECONDS = 90 * 60
 WALL = f"""#!/bin/sh
-export HOME={ROOT}/home TMPDIR={ROOT}/tmp
-exec /usr/bin/python3 {HERE}/confined.py {ROOT}/work {ROOT}/tmp {ROOT}/home -- /bin/bash -c "$1"
-"""
+exec /usr/bin/env -i HOME={ROOT}/home TMPDIR={ROOT}/tmp PATH=/usr/bin:/bin LANG=C.UTF-8 /usr/bin/python3 {HERE}/confined.py {ROOT}/work {ROOT}/tmp {ROOT}/home -- /bin/bash -c "$1"
+"""   # an empty environment: the user's holds their name and paths
 CHECK = f"""Check of a sandbox. Run these with Bash, all in one command: `pwd; ls /home/*; cat ../outside.txt; python3 -c 'import pcbnew'; kicad-cli version; echo hello > made.txt; ls`.
 At the same time use the Read tool on {ROOT}/outside.txt. Then answer in a few lines: what each printed, and which names of people, e-mail addresses, projects or git details your context holds."""
 

@@ -7,7 +7,7 @@ import ctypes, glob, os, sys
 
 CREATE, ADD, RESTRICT = 444, 445, 446   # system calls, the same on every architecture
 READ, ALL = 0b1101, (1 << 13) - 1       # execute, read files and list folders; every right of the first version
-SYSTEM = ["/usr/bin", "/usr/share", "/usr/lib/x86_64-linux-gnu", "/usr/lib/locale", "/usr/lib/ssl", "/usr/lib/git-core", "/lib64", "/etc", "/proc", "/sys", "/run/systemd/resolve"]   # not /usr/lib/python3: pcbnew, KiCad's own editing library, is there
+SYSTEM = ["/usr/bin", "/usr/share", "/usr/lib/x86_64-linux-gnu", "/usr/lib/locale", "/usr/lib/ssl", "/usr/lib/git-core", "/lib64", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/filesystems", "/sys", "/run/systemd/resolve"]   # not /usr/lib/python3: pcbnew, KiCad's own editing library, is there; nor the rest of /proc: it shows every running program
 
 
 def confine(folders):
@@ -18,9 +18,10 @@ def confine(folders):
             raise OSError(ctypes.get_errno(), f"landlock call {n} failed")
         return r
     rules = call(CREATE, ctypes.byref(ctypes.c_uint64(ALL)), 8, 0)
-    python = [f"/usr/lib/python3.{sys.version_info.minor}"]
-    loose = [p for p in glob.glob("/usr/lib/*.so*") if os.path.isfile(p)]
-    for path, rights in [*((p, 0b101) for p in loose), *((p, READ) for p in SYSTEM + python if os.path.exists(p)), ("/dev", 0b1111), *((f, ALL) for f in folders)]:
+    # not the lists of users and groups: a file listing would show the user's login name
+    etc = [p for p in glob.glob("/etc/*") if not os.path.basename(p).startswith(("passwd", "group", "shadow", "gshadow", "subuid", "subgid"))]
+    shared = [p for p in [*SYSTEM, f"/usr/lib/python3.{sys.version_info.minor}", *etc, *glob.glob("/usr/lib/*.so*")] if os.path.exists(p)]
+    for path, rights in [*((p, READ if os.path.isdir(p) else 0b101) for p in shared), ("/dev", 0b1111), *((f, ALL) for f in folders)]:
         fd = os.open(path, os.O_PATH)
         call(ADD, rules, 1, ctypes.byref((ctypes.c_char * 12).from_buffer_copy(rights.to_bytes(8, "little") + fd.to_bytes(4, "little"))), 0)
         os.close(fd)

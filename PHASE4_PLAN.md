@@ -1,6 +1,6 @@
 # Phase 4: one command for the new default, and a first private board
 
-Status: built as `python -m pcb_agent` and tested on the drone board on 2026-12-24. **Bare Claude beat it** (section 8, results). What follows from that is open (section 11).
+Status: built as `python -m pcb_agent` and tested on the drone board on 2026-12-24. **Bare Claude beat it there** (section 8) **and on both known boards, 4 of 4** (section 11). Section 12 is the plan for making it the default; it is not built.
 
 ## 1. The command
 
@@ -251,4 +251,54 @@ All together: 37 requests and $3.53 of 120 and $10. Bare Claude's numbers includ
 - **Test:** bare Claude on `protector` and `nrf-core`, two runs each, from the same start boards as in step 4 of Phase 3. Then a blind ranking against the four boards you chose there, which exist already.
 - **Price:** about $6 and half an hour; at most $12 ($3 a run) and 160 requests.
 - **If it wins at least 3 of 4,** Claude editing the file becomes the default draft. The command keeps what bare Claude lacks: the wall, the checks for faults and for changes outside the block, resuming, the comparison after a fix, and stitching.
+- **What counts as a win,** written down before any run had ended: you rank it first, and it has no open signal, no added error and no change outside the block. The runs are capped at 40 requests and $3 each.
+- **A weakness of this ranking:** you have seen the four older boards before, so it is only partly blind.
 - **If not,** the present command stays, and the working area (reason 2) is fixed first.
+
+### Results (2026-12-24)
+
+**Bare Claude won 4 of 4,** three of them clearly. All eight boards are free of faults. The four runs took 72 requests and $8.07 of 160 and $12.
+
+| | Your ranking | Tracks and vias of the block's nets, bare / command | Time, bare / command | List price, bare / command |
+|---|---|---|---|---|
+| `protector` 0 | bare, landslide | 168 mm, 7 / 208 mm, 10 | 9 / 44 min | $1.91 / $2.15 |
+| `protector` 1 | bare, clear | 175 mm, 17 / 218 mm, 18 | 11 / 46 min | $1.89 / $1.76 |
+| `nrf-core` 0 | bare, landslide | 119 mm, 13 / 136 mm, 14 | 11 / 32 min | $2.31 / $1.89 |
+| `nrf-core` 1 | bare, closest | 140 mm, 15 / 136 mm, 14 | 9 / 38 min | $1.97 / $1.71 |
+
+- **What decided it** (your notes): every filter pair and capacitor beside its own pin, tracks without vias on the back, and no stranded part. The old boards' known flaws were all of the kind "this part stands in the wrong place".
+- **Only partly blind:** you recognised all four old boards. You called pairs 1 to 3 landslides or clear wins even so. The track lengths agree in three of four pairs.
+- **The width rule** of the hand-written spec (`nRF52_VDD` at least 0.25 mm) was kept by both bare runs and broken by both old boards, although bare Claude was never told about it.
+- **With the drone block: 5 of 5.** Still untested: a whole board, a block with more than 16 parts, a switching converter, fast differential pairs.
+
+## 12. The new default (to be approved)
+
+**The idea:** Claude edits the board file, walled in. Our program stays in charge of everything round it: what may change, what counts as a fault, what is kept.
+
+| Stage | Today | New |
+|---|---|---|
+| Spec | Claude writes it, 1 to 4 requests | only if you do not give `--parts`: Claude chooses them, 1 request. The nets follow from the parts |
+| Draft | our move and reroute tools, 16 to 45 min | Claude Code in the wall, up to 40 requests, $3 or 90 minutes; so far 11 to 22 requests, 6 to 11 min |
+| Cleanup | 15 min of rerouting | gone. It was there to repair what the tools could not say |
+| Tier 1 | open signals, new errors, broken rules, far capacitors | the same, **plus any change outside the block**. Such a board is refused, not repaired |
+| Tier 2, comparison, stitching, `--fix`, resuming | as built | as built |
+| Fix round | our tools | a new walled session with the board and the list of faults, up to 15 requests |
+| `--engine-only` | as built | as built, with the working area fixed (section 8) |
+
+- **Caps:** 60 requests and $5 for one output folder, as now. Expected: about $2 and 12 minutes, or $3 and 20 minutes with a fix.
+- **Cut off:** a session cannot be reopened. The next run starts a new one from the file as it was left, if that file is still a valid board.
+
+**What this means for private boards:** Claude can read every file in the working folder, so the whole board and its schematics may go out, not only the block.
+
+- `--dry-run` lists the files and the task text, and searches all files for your private words. A hit refuses the run, as today.
+- Your login name no longer reaches it. The wall now hides the user list, the environment and the other running programs; `tests/test_confined.py` checks that. It could see command lines of other programs before; no run had looked.
+- Claude Code itself still adds the e-mail address of the account you are logged in with. I know no way to turn that off.
+- The wall does not block the network. After each session the program searches the log for downloads and refuses the board if it finds one.
+
+**The old draft tools** (`direct.py`, the draft and fix part of `pipeline.py`) are deleted once the new way has passed its test. `manager`, `critic` and the engine stay, because the reviewer and `--engine-only` use them.
+
+**Steps:**
+
+1. Build it with tests on a stand-in for Claude. 0 requests.
+2. One real run of the finished command on a block bare Claude has not seen, at most 60 requests and $5. I suggest the regulator and sense amplifier of your drone board (U2, U404): a new kind of circuit, on which our own router failed (`VANA_5V` stays open).
+3. Results here, then your decision about deleting the old tools.
